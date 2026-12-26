@@ -1,0 +1,61 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define CGM_MAX_HISTORY_LEN    72
+#define CGM_MAX_DELTA_BINS     12
+#define CGM_DELTA_HISTORY_MAGIC 0xFFFEu
+#define CGM_DEFAULT_WINDOW_MIN 120
+#define CGM_MIN_WINDOW_MIN     30
+#define CGM_MAX_WINDOW_MIN     360
+#define CGM_WINDOW_STEP_MIN    30
+
+#define CGM_MISSING_VALUE      0xFFFF
+#define CGM_PLOT_Y0            4
+#define CGM_PLOT_H             73
+#define CGM_PLOT_Y_MAX         (CGM_PLOT_Y0 + CGM_PLOT_H - 1)
+#define CGM_FRESH_HOLD_SEC     360
+
+#define CGM_THRESHOLD_MIN      40
+#define CGM_THRESHOLD_MAX      400
+
+#define CGM_DEFAULT_PLOT_MIN   60
+#define CGM_DEFAULT_TARGET_MIN 80
+#define CGM_DEFAULT_TARGET_MAX 180
+#define CGM_DEFAULT_PLOT_MAX   240
+
+typedef struct {
+  int32_t plot_min;
+  int32_t target_min;
+  int32_t target_max;
+  int32_t plot_max;
+} CgmThresholds;
+
+bool cgm_is_valid_bin(uint16_t v);
+int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                       int window_bins,
+                                       int32_t plot_min,
+                                       int32_t target_max,
+                                       int32_t plot_max,
+                                       bool dynamic_max);
+bool cgm_thresholds_valid(int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);
+void cgm_thresholds_sanitize(CgmThresholds *out, int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);
+int cgm_sanitize_window_min(int window_min);
+void cgm_format_x_axis_labels(int window_min, char left_out[8], char mid_out[8], char right_out[8]);
+int cgm_map_y(int val, int32_t plot_min, int32_t plot_max, int plot_y0, int plot_h);
+size_t cgm_decode_history_bytes(const uint8_t *bytes, size_t byte_len, uint16_t out[CGM_MAX_HISTORY_LEN]);
+size_t cgm_decode_delta_history_bytes(const uint8_t *bytes, size_t byte_len, uint16_t out[CGM_MAX_DELTA_BINS]);
+int cgm_compute_shift_bins(int anchor_ts, int now_ts);
+int cgm_compute_display_shift(int anchor_ts, int reading_ts, int now_ts);
+bool cgm_compute_next_anchor(int timestamp, int now, int *out_anchor);
+int cgm_shift_history(const uint16_t in[CGM_MAX_HISTORY_LEN], int anchor_ts, int now_ts, uint16_t out[CGM_MAX_HISTORY_LEN]);
+int cgm_shift_history_display(const uint16_t in[CGM_MAX_HISTORY_LEN], int anchor_ts, int reading_ts, int now_ts,
+                              uint16_t out[CGM_MAX_HISTORY_LEN]);
+void cgm_append_delta_reading(uint16_t history[CGM_MAX_HISTORY_LEN], int prev_anchor_ts, int new_anchor_ts,
+                              int reading_ts, int value);
+void cgm_apply_delta_history(uint16_t history[CGM_MAX_HISTORY_LEN], int prev_anchor_ts, int new_anchor_ts,
+                             int reading_ts, const uint16_t *delta_vals, size_t delta_count);
+void cgm_format_dexcom_value(int value, char *out, size_t out_size);
+void cgm_format_dexcom_age(int timestamp, int now, char *out, size_t out_size);

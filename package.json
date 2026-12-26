@@ -1,0 +1,129 @@
+{
+  "name": "pebble-dexcom-time",
+  "author": "maximal-effort",
+  "version": "1.0.0",
+  "description": "Circular Pebble Round 2 (gabbro) watchface displaying time, date, weather, battery, and real-time glucose graphs via Pebble plugins.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/maximal-effort/pebble-dexcom-time.git"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "pebble-app",
+    "watchface",
+    "gabbro",
+    "dexcom",
+    "glucose",
+    "weather"
+  ],
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/pkjs/*.test.js && gcc -std=c11 -Wall -Wextra -Werror -Itests/c/stubs -Isrc/c tests/c/test_watchface.c src/c/display/cgm_plot_math.c src/c/display/time_format.c src/c/display/theme_logic.c src/c/comms/poll_scheduler.c -o /tmp/test_watchface && /tmp/test_watchface"
+  },
+  "pebble": {
+    "displayName": "Dexcom Time",
+    "uuid": "05994149-d344-48e9-9a18-96ad26d21809",
+    "sdkVersion": "3",
+    "manifestVersion": 2,
+    "enableMultiJS": true,
+    "configPage": "src/pkjs/config.html",
+    "targetPlatforms": [
+      "gabbro"
+    ],
+    "capabilities": [
+      "configurable"
+    ],
+    "usesPermissions": [
+      {
+        "name": "ReadDexcomGlucose",
+        "plugin": "47e441cf-d9cd-453e-b04d-e9254008e933",
+        "reason": "To display your Dexcom glucose readings on the watchface",
+        "required": true
+      },
+      {
+        "name": "Location",
+        "reason": "To show local weather on your watchface",
+        "required": false
+      }
+    ],
+    "watchapp": {
+      "watchface": true
+    },
+    "messageKeys": [
+      "DEXCOM_VALUE",
+      "DEXCOM_TREND",
+      "DEXCOM_TIMESTAMP",
+      "WEATHER_TEMP",
+      "WEATHER_ICON",
+      "WEATHER_MAX_TEMP",
+      "WEATHER_MIN_TEMP",
+      "REQUEST_DATA",
+      "WEATHER_IS_DAY",
+      "WEATHER_STATUS",
+      "DEXCOM_STATUS",
+      "DEXCOM_HISTORY",
+      "CGM_PLOT_MIN",
+      "CGM_TARGET_MIN",
+      "CGM_TARGET_MAX",
+      "CGM_PLOT_MAX",
+      "CGM_PLOT_WINDOW_MIN",
+      "THEME_MODE",
+      "THEME_DARK_START",
+      "THEME_DARK_END",
+      "CGM_PLOT_DYNAMIC_MAX"
+    ],
+    "resources": {
+      "media": [
+        {
+          "type": "png",
+          "name": "IMAGE_MENU_ICON",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_62",
+          "file": "fonts/rubik_62.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_44",
+          "file": "fonts/rubik_44.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_52",
+          "file": "fonts/rubik_52.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_52_OUTLINE",
+          "file": "fonts/rubik_52_outline.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_22",
+          "file": "fonts/rubik_22.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_18",
+          "file": "fonts/rubik_18.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_16",
+          "file": "fonts/rubik_16.aaf"
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_16_MED",
+          "file": "fonts/rubik_16_med.aaf"
+        }
+      ]
+    }
+  }
+}

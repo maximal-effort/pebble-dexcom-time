@@ -1,0 +1,1355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; form-action 'none'; base-uri 'none';">
+<title>Dexcom Time Settings</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #1c1c1e;
+  --card: #2c2c2e;
+  --card-border: #3a3a3c;
+  --input-bg: #1f1f22;
+  --text: #f5f5f7;
+  --muted: #b0b0b5;
+  --accent: #f05a28;
+  --accent-pressed: #d94c1d;
+  --ok: #30d158;
+  --ok-bg: rgba(48, 209, 88, 0.12);
+  --ok-border: rgba(48, 209, 88, 0.4);
+  --warn: #ff9f0a;
+  --warn-bg: rgba(255, 159, 10, 0.14);
+  --warn-border: rgba(255, 159, 10, 0.45);
+  --err: #ff6961;
+  --err-bg: rgba(255, 69, 58, 0.13);
+  --err-border: rgba(255, 69, 58, 0.45);
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+}
+.page {
+  max-width: 540px;
+  margin: 0 auto;
+  padding: 16px 14px calc(28px + env(safe-area-inset-bottom, 0px));
+}
+.header {
+  margin: 2px 2px 12px;
+}
+.title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.status-banner {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #252528;
+  border: 1px solid var(--card-border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+  margin-top: 6px;
+}
+.status-banner.ok {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: #1e2d23;
+}
+.status-banner.ok .status-dot { background: var(--ok); }
+.status-banner.warn {
+  color: var(--warn);
+  border-color: var(--warn-border);
+  background: #2f261b;
+}
+.status-banner.warn .status-dot { background: var(--warn); }
+.status-banner.err {
+  color: var(--err);
+  border-color: var(--err-border);
+  background: #311f1e;
+}
+.status-banner.err .status-dot { background: var(--err); }
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 15px;
+  margin-bottom: 14px;
+}
+.card h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 700;
+}
+.subhead {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.hint {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.hint.tight { margin-bottom: 10px; }
+.source-list {
+  display: flex;
+  flex-direction: column;
+}
+.source-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--card-border);
+}
+.source-item:first-child {
+  padding-top: 2px;
+  border-top: none;
+}
+.source-item:last-child {
+  padding-bottom: 2px;
+}
+.source-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.source-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  flex-shrink: 0;
+}
+.source-provider {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: right;
+  word-break: break-word;
+}
+.source-status {
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.source-status.ok { color: var(--ok); }
+.source-status.warn { color: var(--warn); }
+.source-status.err { color: var(--err); font-weight: 600; }
+.plugin-link {
+  color: #ff8c66;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.plugin-link:focus-visible {
+  outline: 2px solid #ff8c66;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.compat-note {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: #ffd591;
+  font-size: 13px;
+  font-weight: 500;
+}
+.field { margin-bottom: 12px; }
+.field:last-child { margin-bottom: 0; }
+.field label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: end;
+}
+.grid-2 .field {
+  margin-bottom: 0;
+}
+input[type="number"],
+select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #7a7a80;
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 16px;
+  font-family: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.field input.invalid {
+  border-color: var(--err);
+  background: #2f1f1f;
+}
+select {
+  padding-right: 32px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, #b0b0b5 50%),
+    linear-gradient(135deg, #b0b0b5 50%, transparent 50%);
+  background-position: calc(100% - 17px) calc(50% + 1px), calc(100% - 12px) calc(50% + 1px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+input:focus,
+select:focus {
+  outline: 2px solid #ff8c66;
+  outline-offset: 1px;
+  border-color: #ff8c66;
+}
+input:disabled,
+select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.switch input:disabled + .switch-track {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.slider-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ff8c66;
+  white-space: nowrap;
+}
+input[type="range"] {
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  accent-color: var(--accent);
+  background: transparent;
+}
+.range-marks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: -2px;
+  padding: 0 2px;
+}
+.inline-msg {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.inline-msg.ok { color: var(--ok); }
+.inline-msg.warn { color: var(--warn); }
+.inline-msg.err { color: var(--err); font-weight: 600; }
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-border);
+  min-height: 44px;
+}
+.toggle-copy { flex: 1; }
+.toggle-title { font-size: 14px; font-weight: 600; }
+.toggle-desc { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 50px;
+  height: 30px;
+  flex-shrink: 0;
+}
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch-track {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: #7a7a80;
+  border-radius: 30px;
+  transition: background 140ms ease;
+}
+.switch-track:before {
+  content: "";
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 140ms ease;
+}
+.switch input:checked + .switch-track { background: var(--accent); }
+.switch input:checked + .switch-track:before { transform: translateX(20px); }
+.switch input:focus-visible + .switch-track { outline: 2px solid #ff8c66; outline-offset: 2px; }
+.divider {
+  border-top: 1px solid var(--card-border);
+  margin-top: 14px;
+  padding-top: 12px;
+}
+.hide { display: none !important; }
+@media (max-width: 360px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .grid-2 .field {
+    margin-bottom: 12px;
+  }
+  .grid-2 .field:last-child {
+    margin-bottom: 0;
+  }
+  .source-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .source-provider {
+    text-align: left;
+    margin-bottom: 2px;
+  }
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="header">
+    <h1 class="title">Dexcom Time</h1>
+  </header>
+
+  <div id="status-banner" class="status-banner" role="status" aria-live="polite">
+    <span class="status-dot" aria-hidden="true"></span>
+    <span id="status-banner-text">Loading settings...</span>
+  </div>
+
+  <section class="card" aria-labelledby="sec-sources">
+    <h2 id="sec-sources">Data Sources</h2>
+    <div id="sources-list" class="source-list"></div>
+    <p id="plugins-compat-note" class="compat-note hide">Update the Pebble phone app to 2.0 or newer.</p>
+  </section>
+
+  <section class="card" aria-labelledby="sec-target">
+    <h2 id="sec-target">Target Range (mg/dL)</h2>
+    <p class="hint tight">Sets reading colors only (no alerts).</p>
+    <div class="grid-2">
+      <div class="field">
+        <label for="target-min">Target Low</label>
+        <input id="target-min" type="number" inputmode="numeric" min="40" max="400" step="1" value="80">
+      </div>
+      <div class="field">
+        <label for="target-max">Target High</label>
+        <input id="target-max" type="number" inputmode="numeric" min="40" max="400" step="1" value="180">
+      </div>
+    </div>
+    <div id="target-msg" class="inline-msg hide" role="alert" aria-live="polite"></div>
+  </section>
+
+  <section class="card" aria-labelledby="sec-graph">
+    <h2 id="sec-graph">Glucose Graph</h2>
+    <div class="field">
+      <div class="slider-head">
+        <label for="plot-window">Time Span</label>
+        <span id="plot-window-val" class="slider-val">2 hrs</span>
+      </div>
+      <input id="plot-window" type="range" min="0.5" max="6" step="0.5" value="2">
+      <div class="range-marks"><span>30 min</span><span>6 hrs</span></div>
+    </div>
+
+    <div class="divider">
+      <div class="subhead">Graph Range (mg/dL)</div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="plot-min">Min</label>
+          <input id="plot-min" type="number" inputmode="numeric" min="40" max="400" step="1" value="60">
+        </div>
+        <div class="field">
+          <label for="plot-max">Max</label>
+          <input id="plot-max" type="number" inputmode="numeric" min="40" max="400" step="1" value="240">
+        </div>
+      </div>
+      <div id="plot-msg" class="inline-msg hide" role="alert" aria-live="polite"></div>
+    </div>
+
+    <label class="toggle-row" for="dynamic-max">
+      <div class="toggle-copy">
+        <div class="toggle-title">Auto-Scale Max</div>
+        <div class="toggle-desc">Fits recent readings between Target High and Max.</div>
+      </div>
+      <span class="switch">
+        <input id="dynamic-max" type="checkbox">
+        <span class="switch-track"></span>
+      </span>
+    </label>
+  </section>
+
+  <section class="card" aria-labelledby="sec-appearance">
+    <h2 id="sec-appearance">Appearance</h2>
+    <div class="field">
+      <label for="theme-mode">Watchface Theme</label>
+      <select id="theme-mode">
+        <option value="0">Light</option>
+        <option value="1">Dark</option>
+        <option value="2">Scheduled</option>
+      </select>
+    </div>
+    <div id="dark-schedule-wrap" class="grid-2 divider hide">
+      <div class="field">
+        <label for="dark-start">Dark Starts</label>
+        <select id="dark-start"></select>
+      </div>
+      <div class="field">
+        <label for="dark-end">Dark Ends</label>
+        <select id="dark-end"></select>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="sec-weather">
+    <h2 id="sec-weather">Weather</h2>
+    <div class="field">
+      <label for="weather-unit">Temperature Unit</label>
+      <select id="weather-unit">
+        <option value="auto">Match Pebble App</option>
+        <option value="f">Fahrenheit (&deg;F)</option>
+        <option value="c">Celsius (&deg;C)</option>
+      </select>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  function formatHour12(hour) {
+    var h = Number(hour);
+    if (!isFinite(h)) {
+      h = 0;
+    }
+    h = Math.floor(h);
+    if (h < 0) h = 0;
+    if (h > 23) h = 23;
+    var suffix = h < 12 ? "AM" : "PM";
+    var display = h % 12;
+    if (display === 0) display = 12;
+    return String(display) + ":00 " + suffix;
+  }
+
+  function formatWindowHr(val) {
+    var n = Number(val);
+    if (!isFinite(n) || n <= 0) {
+      return "2 hrs";
+    }
+    if (Math.abs(n - 0.5) < 0.001) {
+      return "30 min";
+    }
+    if (Math.abs(n - 1) < 0.001) {
+      return "1 hr";
+    }
+    if (Math.abs(n - Math.floor(n)) < 0.001) {
+      return String(Math.floor(n)) + " hrs";
+    }
+    return n.toFixed(1) + " hrs";
+  }
+
+  function validateTargetRange(rawMin, rawMax) {
+    var minLimit = 40;
+    var maxLimit = 400;
+
+    function parseVal(v) {
+      if (v === null || v === undefined) {
+        return null;
+      }
+      var s = String(v).replace(/^\s+|\s+$/g, "");
+      if (!/^\d+$/.test(s)) {
+        return null;
+      }
+      var n = parseInt(s, 10);
+      return isFinite(n) ? n : null;
+    }
+
+    var tMin = parseVal(rawMin);
+    var tMax = parseVal(rawMax);
+    if (tMin === null || tMax === null) {
+      return {
+        valid: false,
+        min: null,
+        max: null,
+        error: "Enter whole numbers between 40 and 400 mg/dL."
+      };
+    }
+    if (tMin < minLimit || tMin > maxLimit || tMax < minLimit || tMax > maxLimit) {
+      return {
+        valid: false,
+        min: null,
+        max: null,
+        error: "Values must be between 40 and 400 mg/dL."
+      };
+    }
+    if (tMin >= tMax) {
+      return {
+        valid: false,
+        min: null,
+        max: null,
+        error: "Target Low (" + tMin + ") must be less than Target High (" + tMax + ")."
+      };
+    }
+    return { valid: true, min: tMin, max: tMax, error: "" };
+  }
+
+  function validatePlotRange(rawMin, rawMax) {
+    var minLimit = 40;
+    var maxLimit = 400;
+
+    function parseVal(v) {
+      if (v === null || v === undefined) {
+        return null;
+      }
+      var s = String(v).replace(/^\s+|\s+$/g, "");
+      if (!/^\d+$/.test(s)) {
+        return null;
+      }
+      var n = parseInt(s, 10);
+      return isFinite(n) ? n : null;
+    }
+
+    var pMin = parseVal(rawMin);
+    var pMax = parseVal(rawMax);
+    if (pMin === null || pMax === null) {
+      return {
+        valid: false,
+        min: null,
+        max: null,
+        error: "Enter whole numbers between 40 and 400 mg/dL."
+      };
+    }
+    if (pMin < minLimit || pMin > maxLimit || pMax < minLimit || pMax > maxLimit) {
+      return {
+        valid: false,
+        min: null,
+        max: null,
+        error: "Values must be between 40 and 400 mg/dL."
+      };
+    }
+    if (pMin >= pMax) {
+      return {
+        valid: false,
+        min: null,
+        max: null,
+        error: "Min (" + pMin + ") must be less than Max (" + pMax + ")."
+      };
+    }
+    return { valid: true, min: pMin, max: pMax, error: "" };
+  }
+
+  function normalizeWeatherUnit(raw) {
+    if (raw === "f" || raw === "c" || raw === "auto") {
+      return raw;
+    }
+    return "auto";
+  }
+
+  function byId(id) { return document.getElementById(id); }
+
+  var hasLiveBridge = (typeof window.Pebble === "object" && window.Pebble !== null &&
+    typeof window.Pebble.sendMessage === "function");
+  var DEXCOM_PLUGIN_NAME = "Pebble Dexcom Plugin";
+  var DEXCOM_PLUGIN_STORE_URL = "https://apps.repebble.com/pebble-dexcom-plugin_397ea2c271564bb8b4f70c01";
+
+  function openDexcomPluginStore(ev) {
+    if (typeof window.Pebble === "object" && window.Pebble !== null &&
+        typeof window.Pebble.openUrl === "function") {
+      if (ev && typeof ev.preventDefault === "function") {
+        ev.preventDefault();
+      }
+      window.Pebble.openUrl(DEXCOM_PLUGIN_STORE_URL).catch(function () {});
+    }
+  }
+
+  function appendTextWithPluginLink(parent, text) {
+    var str = String(text === null || text === undefined ? "" : text);
+    var idx = str.indexOf(DEXCOM_PLUGIN_NAME);
+    if (idx === -1) {
+      parent.textContent = str;
+      return;
+    }
+    var pos = 0;
+    while (idx !== -1) {
+      if (idx > pos) {
+        parent.appendChild(document.createTextNode(str.slice(pos, idx)));
+      }
+      var link = document.createElement("a");
+      link.className = "plugin-link";
+      link.setAttribute("href", DEXCOM_PLUGIN_STORE_URL);
+      link.textContent = DEXCOM_PLUGIN_NAME;
+      link.addEventListener("click", openDexcomPluginStore);
+      parent.appendChild(link);
+      pos = idx + DEXCOM_PLUGIN_NAME.length;
+      idx = str.indexOf(DEXCOM_PLUGIN_NAME, pos);
+    }
+    if (pos < str.length) {
+      parent.appendChild(document.createTextNode(str.slice(pos)));
+    }
+  }
+
+  var hasHydrated = false;
+  var hydrateInFlight = false;
+  var hydrateSeq = 0;
+  var userDirty = false;
+  var updateSeq = 0;
+  var debounceTimer = null;
+  var pendingTarget = false;
+  var pendingPlot = false;
+  var targetInvalid = false;
+  var plotInvalid = false;
+  var sourcesNeedAction = false;
+  var sourcesWarn = false;
+  var hasActiveSaveStatus = false;
+  var lastSentTarget = "80,180";
+  var lastSentPlot = "60,240";
+
+  var statusBanner = byId("status-banner");
+  var statusBannerText = byId("status-banner-text");
+  var sourcesList = byId("sources-list");
+  var pluginsCompatNote = byId("plugins-compat-note");
+  var targetMinEl = byId("target-min");
+  var targetMaxEl = byId("target-max");
+  var targetMsg = byId("target-msg");
+  var windowSlider = byId("plot-window");
+  var windowVal = byId("plot-window-val");
+  var plotMinEl = byId("plot-min");
+  var plotMaxEl = byId("plot-max");
+  var plotMsg = byId("plot-msg");
+  var dynamicMaxEl = byId("dynamic-max");
+  var themeModeEl = byId("theme-mode");
+  var darkScheduleWrap = byId("dark-schedule-wrap");
+  var darkStartEl = byId("dark-start");
+  var darkEndEl = byId("dark-end");
+  var weatherUnitEl = byId("weather-unit");
+
+  function setStatus(text, tone) {
+    statusBannerText.textContent = text;
+    statusBanner.className = tone ? ("status-banner " + tone) : "status-banner";
+  }
+
+  function formatInvalidRangeLabel() {
+    if (targetInvalid && plotInvalid) {
+      return "Target Range and Graph Range";
+    }
+    if (targetInvalid) {
+      return "Target Range";
+    }
+    if (plotInvalid) {
+      return "Graph Range";
+    }
+    return "";
+  }
+
+  function showInvalidBanner() {
+    if (!hasLiveBridge) return;
+    var label = formatInvalidRangeLabel();
+    if (!label) return;
+    if (sourcesNeedAction) {
+      setStatus("Check Data Sources and fix " + label, "err");
+    } else {
+      setStatus("Fix " + label + " to update watch", "err");
+    }
+  }
+
+  function refreshIdleBanner() {
+    if (!hasLiveBridge) {
+      return;
+    }
+    if (targetInvalid || plotInvalid) {
+      if (!hasActiveSaveStatus) {
+        showInvalidBanner();
+      }
+      return;
+    }
+    if (hasActiveSaveStatus) {
+      return;
+    }
+    if (sourcesNeedAction) {
+      setStatus("Action needed: check Data Sources", "warn");
+    } else if (sourcesWarn) {
+      setStatus("Check Data Sources", "warn");
+    } else {
+      setStatus("Changes sync to your watch automatically", "");
+    }
+  }
+
+  function setMsg(el, text, tone) {
+    if (!text) {
+      el.textContent = "";
+      el.className = "inline-msg hide";
+      return;
+    }
+    el.textContent = text;
+    el.className = "inline-msg " + (tone || "");
+  }
+
+  function setInvalidClass(el, isInvalid) {
+    if (!el) return;
+    el.className = isInvalid ? "invalid" : "";
+  }
+
+  function appendSourceItem(labelText, providerText, statusText, statusTone, linkifyPlugin) {
+    var item = document.createElement("div");
+    item.className = "source-item";
+
+    var head = document.createElement("div");
+    head.className = "source-head";
+
+    var label = document.createElement("span");
+    label.className = "source-label";
+    label.textContent = labelText;
+
+    var provider = document.createElement("span");
+    provider.className = "source-provider";
+    provider.textContent = providerText;
+
+    head.appendChild(label);
+    head.appendChild(provider);
+
+    var status = document.createElement("div");
+    status.className = statusTone ? ("source-status " + statusTone) : "source-status";
+    if (linkifyPlugin) {
+      appendTextWithPluginLink(status, statusText);
+    } else {
+      status.textContent = statusText;
+    }
+
+    item.appendChild(head);
+    item.appendChild(status);
+    sourcesList.appendChild(item);
+  }
+
+  function resolveGlucoseProviderLabel(dataSources) {
+    var active = (typeof dataSources.glucoseProviderName === "string")
+      ? dataSources.glucoseProviderName.replace(/^\s+|\s+$/g, "")
+      : "";
+    if (active) return active;
+    return "Pebble Dexcom Plugin";
+  }
+
+  function resolveWeatherProviderLabel(dataSources) {
+    var active = (typeof dataSources.weatherProviderName === "string")
+      ? dataSources.weatherProviderName.replace(/^\s+|\s+$/g, "")
+      : "";
+    if (active) {
+      return active.toLowerCase() === "weather" ? "Built-in Weather" : active;
+    }
+    var list = Array.isArray(dataSources.weatherProviders) ? dataSources.weatherProviders : [];
+    if (list.length > 0) {
+      for (var i = 0; i < list.length; i++) {
+        var n = (list[i] && typeof list[i].name === "string")
+          ? list[i].name.replace(/^\s+|\s+$/g, "")
+          : "";
+        if (n.toLowerCase() === "weather") {
+          return "Built-in Weather";
+        }
+      }
+      return "Pebble default";
+    }
+    return "Unavailable";
+  }
+
+  function renderDataSources(dataSources) {
+    while (sourcesList.firstChild) {
+      sourcesList.removeChild(sourcesList.firstChild);
+    }
+
+    if (!dataSources || typeof dataSources !== "object") {
+      sourcesNeedAction = false;
+      sourcesWarn = false;
+      appendSourceItem("Glucose", hasLiveBridge ? "" : "Unavailable", hasLiveBridge ? "Checking connection\u2026" : "Open in the Pebble app to check status.", "");
+      appendSourceItem("Weather", hasLiveBridge ? "" : "Unavailable", hasLiveBridge ? "Waiting for weather update\u2026" : "Open in the Pebble app to check status.", "");
+      pluginsCompatNote.className = "compat-note hide";
+      return;
+    }
+
+    var supported = Boolean(dataSources.pluginsSupported);
+    var glucoseList = Array.isArray(dataSources.glucoseProviders) ? dataSources.glucoseProviders : [];
+    var weatherList = Array.isArray(dataSources.weatherProviders) ? dataSources.weatherProviders : [];
+    var gStatus = (typeof dataSources.glucoseStatus === "string") ? dataSources.glucoseStatus : "sync";
+    var wStatus = (typeof dataSources.weatherStatus === "string") ? dataSources.weatherStatus : "sync";
+    var gProvider = resolveGlucoseProviderLabel(dataSources);
+    var wProvider = resolveWeatherProviderLabel(dataSources);
+
+    var gText = "Checking connection\u2026";
+    var gTone = "";
+    var gAction = false;
+    var gWarn = false;
+    var gLinkInstall = false;
+    if (!supported) {
+      gText = "Update required";
+      gTone = "warn";
+      gAction = true;
+    } else if (dataSources.dexcomPluginInstalled === false || glucoseList.length === 0 || gStatus === "plugin_unavailable") {
+      gText = "Not installed. Install Pebble Dexcom Plugin in the Pebble app, then reopen settings.";
+      gTone = "warn";
+      gAction = true;
+      gLinkInstall = true;
+    } else if (gStatus === "ok") {
+      gText = "Connected";
+      gTone = "ok";
+    } else if (gStatus === "permission_denied") {
+      gText = "Access denied. Allow glucose access for Dexcom Time in Pebble app permissions or Plugins \u2192 Pebble Dexcom Plugin.";
+      gTone = "warn";
+      gAction = true;
+    } else if (gStatus === "setup") {
+      gText = "Not signed in. Open Plugins \u2192 Pebble Dexcom Plugin to sign in.";
+      gTone = "warn";
+      gAction = true;
+    } else if (gStatus === "auth_err") {
+      gText = "Sign-in failed. Open Plugins \u2192 Pebble Dexcom Plugin to re-enter your login.";
+      gTone = "err";
+      gAction = true;
+    } else if (gStatus === "net_err") {
+      gText = "Could not reach Dexcom. Check your phone\u2019s internet connection.";
+      gTone = "warn";
+      gWarn = true;
+    } else if (gStatus === "none") {
+      gText = "No readings in the last 6 hours. Check your sensor and Dexcom app.";
+      gTone = "warn";
+      gWarn = true;
+    }
+
+    var wText = "Waiting for weather update\u2026";
+    var wTone = "";
+    var wAction = false;
+    var wWarn = false;
+    if (!supported) {
+      wText = "Update required";
+      wTone = "warn";
+      wAction = true;
+    } else if (weatherList.length === 0 || wStatus === "plugin_unavailable") {
+      wProvider = "Unavailable";
+      wText = "Weather is unavailable on this Pebble app. Update the Pebble app to enable weather.";
+      wTone = "warn";
+    } else if (wStatus === "ok") {
+      wText = "Connected";
+      wTone = "ok";
+    } else if (wStatus === "permission_denied") {
+      wText = "Location access blocked. Allow Location access for the Pebble app in phone settings.";
+      wTone = "warn";
+      wAction = true;
+    } else if (wStatus === "net_err") {
+      wText = "Could not load weather. Check your phone\u2019s internet connection and location.";
+      wTone = "warn";
+      wWarn = true;
+    }
+
+    appendSourceItem("Glucose", gProvider, gText, gTone, gLinkInstall);
+    appendSourceItem("Weather", wProvider, wText, wTone);
+    pluginsCompatNote.className = supported ? "compat-note hide" : "compat-note";
+
+    sourcesNeedAction = Boolean(gAction || wAction || !supported);
+    sourcesWarn = Boolean(gWarn || wWarn);
+    refreshIdleBanner();
+  }
+
+  function populateHourSelect(selectEl) {
+    while (selectEl.firstChild) {
+      selectEl.removeChild(selectEl.firstChild);
+    }
+    for (var h = 0; h < 24; h++) {
+      var opt = document.createElement("option");
+      opt.value = String(h);
+      opt.textContent = formatHour12(h);
+      selectEl.appendChild(opt);
+    }
+  }
+
+  function updateThemeScheduleVisibility() {
+    var isAuto = String(themeModeEl.value) === "2";
+    darkScheduleWrap.className = isAuto ? "grid-2 divider" : "grid-2 divider hide";
+  }
+
+  function applySettingsToForm(s) {
+    if (!s || typeof s !== "object") return;
+    var winHr = isFinite(Number(s.plotWindowHr)) ? Number(s.plotWindowHr) : 2;
+    windowSlider.value = String(winHr);
+    windowVal.textContent = formatWindowHr(winHr);
+
+    var tMin = isFinite(Number(s.targetMin)) ? Number(s.targetMin) : 80;
+    var tMax = isFinite(Number(s.targetMax)) ? Number(s.targetMax) : 180;
+    var pMin = isFinite(Number(s.plotMin)) ? Number(s.plotMin) : 60;
+    var pMax = isFinite(Number(s.plotMax)) ? Number(s.plotMax) : 240;
+
+    targetMinEl.value = String(tMin);
+    targetMaxEl.value = String(tMax);
+    plotMinEl.value = String(pMin);
+    plotMaxEl.value = String(pMax);
+    lastSentTarget = String(tMin) + "," + String(tMax);
+    lastSentPlot = String(pMin) + "," + String(pMax);
+
+    dynamicMaxEl.checked = Boolean(s.plotDynamicMax);
+    themeModeEl.value = String(s.themeMode === 1 || s.themeMode === 2 || s.themeMode === "1" || s.themeMode === "2" ? Number(s.themeMode) : 0);
+    darkStartEl.value = String(isFinite(Number(s.themeDarkStart)) ? Number(s.themeDarkStart) : 20);
+    darkEndEl.value = String(isFinite(Number(s.themeDarkEnd)) ? Number(s.themeDarkEnd) : 7);
+    weatherUnitEl.value = normalizeWeatherUnit(s.weatherUnit);
+    updateThemeScheduleVisibility();
+
+    targetInvalid = false;
+    plotInvalid = false;
+    setInvalidClass(targetMinEl, false);
+    setInvalidClass(targetMaxEl, false);
+    setInvalidClass(plotMinEl, false);
+    setInvalidClass(plotMaxEl, false);
+    setMsg(targetMsg, "", "");
+    setMsg(plotMsg, "", "");
+  }
+
+  function buildSettingsPayload(includeTarget, includePlot) {
+    var payload = {
+      THEME_MODE: Number(themeModeEl.value),
+      THEME_DARK_START: Number(darkStartEl.value),
+      THEME_DARK_END: Number(darkEndEl.value),
+      WEATHER_UNIT: normalizeWeatherUnit(weatherUnitEl.value),
+      CGM_PLOT_WINDOW_HR: Number(windowSlider.value),
+      CGM_PLOT_DYNAMIC_MAX: Boolean(dynamicMaxEl.checked)
+    };
+    if (includeTarget) {
+      var tRes = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+      if (tRes.valid) {
+        payload.CGM_TARGET_MIN = String(tRes.min);
+        payload.CGM_TARGET_MAX = String(tRes.max);
+      }
+    }
+    if (includePlot) {
+      var pRes = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+      if (pRes.valid) {
+        payload.CGM_PLOT_MIN = String(pRes.min);
+        payload.CGM_PLOT_MAX = String(pRes.max);
+      }
+    }
+    return payload;
+  }
+
+  function sendLiveSettings(includeTarget, includePlot) {
+    if (!hasLiveBridge || !hasHydrated) return;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    var mergedTarget = Boolean(includeTarget || pendingTarget);
+    var mergedPlot = Boolean(includePlot || pendingPlot);
+    pendingTarget = false;
+    pendingPlot = false;
+    var sendTarget = Boolean(mergedTarget && !targetInvalid);
+    var sendPlot = Boolean(mergedPlot && !plotInvalid);
+    var payload = buildSettingsPayload(sendTarget, sendPlot);
+    var pendingTargetSig = (sendTarget && payload.CGM_TARGET_MIN && payload.CGM_TARGET_MAX)
+      ? (payload.CGM_TARGET_MIN + "," + payload.CGM_TARGET_MAX) : null;
+    var pendingPlotSig = (sendPlot && payload.CGM_PLOT_MIN && payload.CGM_PLOT_MAX)
+      ? (payload.CGM_PLOT_MIN + "," + payload.CGM_PLOT_MAX) : null;
+    var seq = ++updateSeq;
+    hasActiveSaveStatus = true;
+    setStatus("Updating watch\u2026", "");
+    window.Pebble.sendMessage("pkjs", { type: "updateSettings", settings: payload }).then(function (reply) {
+      if (seq !== updateSeq) return;
+      if (!reply || reply.error) {
+        var errMsg = (reply && typeof reply.error === "string" && reply.error) ? reply.error : "Could not update watch";
+        setStatus(errMsg, "err");
+        return;
+      }
+      if (reply.thresholds && typeof reply.thresholds === "object") {
+        if (isFinite(Number(reply.thresholds.target_min)) && isFinite(Number(reply.thresholds.target_max))) {
+          lastSentTarget = String(reply.thresholds.target_min) + "," + String(reply.thresholds.target_max);
+        }
+        if (isFinite(Number(reply.thresholds.plot_min)) && isFinite(Number(reply.thresholds.plot_max))) {
+          lastSentPlot = String(reply.thresholds.plot_min) + "," + String(reply.thresholds.plot_max);
+        }
+      } else {
+        if (pendingTargetSig !== null) lastSentTarget = pendingTargetSig;
+        if (pendingPlotSig !== null) lastSentPlot = pendingPlotSig;
+      }
+      if (reply.dataSources) {
+        renderDataSources(reply.dataSources);
+      }
+      if (reply.superseded) return;
+      if (targetInvalid || plotInvalid) {
+        var invalidLabel = formatInvalidRangeLabel();
+        if (reply.synced === false || reply.pendingReconnect) {
+          setStatus("Other changes saved - fix " + invalidLabel, "warn");
+        } else {
+          setStatus("Other changes updated - fix " + invalidLabel, "warn");
+        }
+        return;
+      }
+      if (reply.synced === false || reply.pendingReconnect) {
+        setStatus("Saved - will sync when watch reconnects", "warn");
+      } else {
+        setStatus("Updated on watch", "ok");
+      }
+    }, function () {
+      if (seq !== updateSeq) return;
+      if (targetInvalid || plotInvalid) {
+        setStatus("Other changes saved - fix " + formatInvalidRangeLabel(), "warn");
+        return;
+      }
+      setStatus("Saved - will sync when watch reconnects", "warn");
+    });
+  }
+
+  function scheduleLiveUpdate(includeTarget, includePlot, delayMs) {
+    if (!hasLiveBridge || !hasHydrated) return;
+    var wait = isFinite(Number(delayMs)) ? Number(delayMs) : 350;
+    if (includeTarget) pendingTarget = true;
+    if (includePlot) pendingPlot = true;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+    }
+    debounceTimer = setTimeout(function () {
+      var tFlag = pendingTarget;
+      var pFlag = pendingPlot;
+      pendingTarget = false;
+      pendingPlot = false;
+      debounceTimer = null;
+      sendLiveSettings(tFlag, pFlag);
+    }, wait);
+  }
+
+  function flushPendingEdits() {
+    if (!hasLiveBridge || !hasHydrated) return;
+    var flushTarget = pendingTarget;
+    var flushPlot = pendingPlot;
+    var tRes = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+    if (tRes.valid) {
+      var tSig = String(tRes.min) + "," + String(tRes.max);
+      if (tSig !== lastSentTarget) {
+        targetInvalid = false;
+        flushTarget = true;
+      }
+    }
+    var pRes = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+    if (pRes.valid) {
+      var pSig = String(pRes.min) + "," + String(pRes.max);
+      if (pSig !== lastSentPlot) {
+        plotInvalid = false;
+        flushPlot = true;
+      }
+    }
+    if (debounceTimer !== null || flushTarget || flushPlot) {
+      sendLiveSettings(flushTarget, flushPlot);
+    }
+  }
+
+  function handleTargetCheck(triggerSend) {
+    var res = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+    if (!res.valid) {
+      targetInvalid = true;
+      hasActiveSaveStatus = false;
+      setInvalidClass(targetMinEl, true);
+      setInvalidClass(targetMaxEl, true);
+      setMsg(targetMsg, res.error, "err");
+      showInvalidBanner();
+      return false;
+    }
+    targetInvalid = false;
+    setInvalidClass(targetMinEl, false);
+    setInvalidClass(targetMaxEl, false);
+    setMsg(targetMsg, "", "");
+    if (plotInvalid) {
+      hasActiveSaveStatus = false;
+      showInvalidBanner();
+    }
+    var sig = String(res.min) + "," + String(res.max);
+    if (triggerSend && hasLiveBridge && sig !== lastSentTarget) {
+      scheduleLiveUpdate(true, false, 350);
+    } else if (!plotInvalid && hasLiveBridge) {
+      hasActiveSaveStatus = false;
+      refreshIdleBanner();
+    }
+    return true;
+  }
+
+  function handlePlotCheck(triggerSend) {
+    var res = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+    if (!res.valid) {
+      plotInvalid = true;
+      hasActiveSaveStatus = false;
+      setInvalidClass(plotMinEl, true);
+      setInvalidClass(plotMaxEl, true);
+      setMsg(plotMsg, res.error, "err");
+      showInvalidBanner();
+      return false;
+    }
+    plotInvalid = false;
+    setInvalidClass(plotMinEl, false);
+    setInvalidClass(plotMaxEl, false);
+    setMsg(plotMsg, "", "");
+    if (targetInvalid) {
+      hasActiveSaveStatus = false;
+      showInvalidBanner();
+    }
+    var sig = String(res.min) + "," + String(res.max);
+    if (triggerSend && hasLiveBridge && sig !== lastSentPlot) {
+      scheduleLiveUpdate(false, true, 350);
+    } else if (!targetInvalid && hasLiveBridge) {
+      hasActiveSaveStatus = false;
+      refreshIdleBanner();
+    }
+    return true;
+  }
+
+  function bindTargetInput(el) {
+    el.addEventListener("input", function () {
+      if (!hasHydrated) return;
+      userDirty = true;
+      var quiet = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+      if (quiet.valid) {
+        if (targetInvalid) {
+          targetInvalid = false;
+          setInvalidClass(targetMinEl, false);
+          setInvalidClass(targetMaxEl, false);
+          setMsg(targetMsg, "", "");
+          hasActiveSaveStatus = false;
+          if (plotInvalid) {
+            showInvalidBanner();
+          } else if (hasLiveBridge) {
+            refreshIdleBanner();
+          }
+        }
+        var sig = String(quiet.min) + "," + String(quiet.max);
+        if (hasLiveBridge && sig !== lastSentTarget) {
+          scheduleLiveUpdate(true, false, 700);
+        } else {
+          pendingTarget = false;
+          if (!pendingPlot && debounceTimer !== null) {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
+          }
+        }
+      } else {
+        pendingTarget = false;
+        if (!pendingPlot && debounceTimer !== null) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+      }
+    });
+    el.addEventListener("blur", function () {
+      if (!hasHydrated) return;
+      handleTargetCheck(true);
+    });
+    el.addEventListener("keydown", function (ev) {
+      if (ev && ev.key === "Enter") {
+        ev.preventDefault();
+        el.blur();
+      }
+    });
+  }
+
+  function bindPlotInput(el) {
+    el.addEventListener("input", function () {
+      if (!hasHydrated) return;
+      userDirty = true;
+      var quiet = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+      if (quiet.valid) {
+        if (plotInvalid) {
+          plotInvalid = false;
+          setInvalidClass(plotMinEl, false);
+          setInvalidClass(plotMaxEl, false);
+          setMsg(plotMsg, "", "");
+          hasActiveSaveStatus = false;
+          if (targetInvalid) {
+            showInvalidBanner();
+          } else if (hasLiveBridge) {
+            refreshIdleBanner();
+          }
+        }
+        var sig = String(quiet.min) + "," + String(quiet.max);
+        if (hasLiveBridge && sig !== lastSentPlot) {
+          scheduleLiveUpdate(false, true, 700);
+        } else {
+          pendingPlot = false;
+          if (!pendingTarget && debounceTimer !== null) {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
+          }
+        }
+      } else {
+        pendingPlot = false;
+        if (!pendingTarget && debounceTimer !== null) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+      }
+    });
+    el.addEventListener("blur", function () {
+      if (!hasHydrated) return;
+      handlePlotCheck(true);
+    });
+    el.addEventListener("keydown", function (ev) {
+      if (ev && ev.key === "Enter") {
+        ev.preventDefault();
+        el.blur();
+      }
+    });
+  }
+
+  var formControls = [
+    targetMinEl, targetMaxEl, windowSlider, plotMinEl, plotMaxEl,
+    dynamicMaxEl, themeModeEl, darkStartEl, darkEndEl, weatherUnitEl
+  ];
+  function setFormDisabled(disabled) {
+    for (var i = 0; i < formControls.length; i++) {
+      if (formControls[i]) formControls[i].disabled = disabled;
+    }
+  }
+
+  function hydrateFromPkjs() {
+    if (!hasLiveBridge || hasHydrated || hydrateInFlight) return;
+    hydrateInFlight = true;
+    var seq = ++hydrateSeq;
+    window.Pebble.sendMessage("pkjs", { type: "getState" }).then(function (reply) {
+      if (seq !== hydrateSeq) return;
+      hydrateInFlight = false;
+      if (!reply || !reply.ok) {
+        setStatus("Couldn\u2019t load current settings. Close and reopen to try again.", "err");
+        return;
+      }
+      setFormDisabled(false);
+      renderDataSources(reply.dataSources || null);
+      if (hasHydrated || userDirty) {
+        refreshIdleBanner();
+        return;
+      }
+      if (reply.settings) {
+        hasHydrated = true;
+        if (debounceTimer !== null) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
+        pendingTarget = false;
+        pendingPlot = false;
+        applySettingsToForm(reply.settings);
+      }
+      refreshIdleBanner();
+    }, function () {
+      if (seq !== hydrateSeq) return;
+      hydrateInFlight = false;
+      setStatus("Couldn\u2019t load current settings. Close and reopen to try again.", "err");
+    });
+  }
+
+  populateHourSelect(darkStartEl);
+  populateHourSelect(darkEndEl);
+  darkStartEl.value = "20";
+  darkEndEl.value = "7";
+  weatherUnitEl.value = "auto";
+  updateThemeScheduleVisibility();
+  renderDataSources(null);
+
+  windowSlider.addEventListener("input", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    windowVal.textContent = formatWindowHr(windowSlider.value);
+  });
+  windowSlider.addEventListener("change", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    windowVal.textContent = formatWindowHr(windowSlider.value);
+    scheduleLiveUpdate(false, false, 350);
+  });
+  bindTargetInput(targetMinEl);
+  bindTargetInput(targetMaxEl);
+  bindPlotInput(plotMinEl);
+  bindPlotInput(plotMaxEl);
+  dynamicMaxEl.addEventListener("change", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    scheduleLiveUpdate(false, false, 350);
+  });
+  themeModeEl.addEventListener("change", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    updateThemeScheduleVisibility();
+    scheduleLiveUpdate(false, false, 350);
+  });
+  darkStartEl.addEventListener("change", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    scheduleLiveUpdate(false, false, 350);
+  });
+  darkEndEl.addEventListener("change", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    scheduleLiveUpdate(false, false, 350);
+  });
+  weatherUnitEl.addEventListener("change", function () {
+    if (!hasHydrated) return;
+    userDirty = true;
+    scheduleLiveUpdate(false, false, 350);
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      flushPendingEdits();
+    }
+  });
+  window.addEventListener("pagehide", function () {
+    flushPendingEdits();
+  });
+
+  if (hasLiveBridge) {
+    setFormDisabled(true);
+    setStatus("Loading settings\u2026", "");
+    hydrateFromPkjs();
+    if (typeof window.Pebble.addEventListener === "function") {
+      window.Pebble.addEventListener("ready", function (ev) {
+        if (ev && ev.target === "pkjs") hydrateFromPkjs();
+      });
+      window.Pebble.addEventListener("message", function (ev) {
+        var data = (ev && ev.data && typeof ev.data === "object") ? ev.data : ev;
+        if (data && data.type === "dataSourcesUpdated" && data.dataSources) {
+          renderDataSources(data.dataSources);
+        }
+      });
+    }
+  } else {
+    setFormDisabled(true);
+    setStatus("Open in the Pebble app to change settings", "warn");
+  }
+})();
+</script>
+</body>
+</html>
