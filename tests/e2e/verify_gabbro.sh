@@ -161,6 +161,31 @@ elif mode == "light_top_label":
     assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
     top_ink = count_color(28, 134, 50, 146, lambda r, g, b: r <= 120 and g <= 120 and b <= 120)
     assert top_ink >= 25, f"Expected visible plot_max top-left Y-axis label in {path}, got {top_ink} ink px"
+elif mode == "qv_light_green":
+    qv_g = count_color(18, 35, 50, 65, is_green)
+    qv_bg_w = count_color(120, 2, 140, 12, is_white)
+    assert qv_g >= 500, f"Expected compacted green top band (y=35..65) in {path}, got {qv_g}"
+    assert qv_bg_w >= 80, f"Expected light white top margin in {path}, got {qv_bg_w}"
+elif mode == "qv_blue_stale":
+    qv_b = count_color(18, 35, 50, 65, is_blue)
+    qv_top_red = count_color(25, 80, 235, 115, is_red)
+    qv_pill_red = count_color(120, 115, 235, 158, is_red)
+    assert qv_b >= 500, f"Expected compacted blue top band (y=35..65) in {path}, got {qv_b}"
+    assert qv_top_red >= 80, f"Expected red off-chart dots in QV {path}, got {qv_top_red}"
+    assert qv_pill_red >= 220, f"Expected red NO BT + age pill in QV {path}, got {qv_pill_red}"
+elif mode == "qv_dark_blue":
+    qv_b = count_color(18, 35, 50, 65, is_blue)
+    qv_bg_k = count_color(120, 2, 140, 12, is_black)
+    assert qv_b >= 500, f"Expected compacted dark blue top band (y=35..65) in {path}, got {qv_b}"
+    assert qv_bg_k >= 80, f"Expected dark black top margin in {path}, got {qv_bg_k}"
+elif mode == "qv_setup":
+    qv_stripe = (count_color(10, 35, 45, 65, is_green) +
+                 count_color(10, 35, 45, 65, is_blue) +
+                 count_color(10, 35, 45, 65, is_org) +
+                 count_color(10, 35, 45, 65, is_red))
+    qv_warn = count_color(45, 80, 215, 180, is_warn)
+    assert qv_stripe == 0, f"Expected NO stripe on QV SETUP/PLUGIN ERR in {path}, got {qv_stripe}"
+    assert qv_warn >= 15, f"Expected amber/orange status label in QV {path}, got {qv_warn}"
 elif mode == "dark_blue_oob_stale":
     assert bg_black >= 150 and stripe_blue >= 500, f"Expected dark blue stripe in {path} (bg={bg_black}, b={stripe_blue})"
     assert plot_red >= 40, f"Expected off-chart red dots + red stale age in {path}, got {plot_red}"
@@ -816,6 +841,109 @@ pebble send-app-message --emulator gabbro --int \
 sleep 1
 pebble screenshot --emulator gabbro --no-open "$OUT_DIR/24_mmol_dynamic_10_1_shows_12.png"
 verify_png "$OUT_DIR/24_mmol_dynamic_10_1_shows_12.png" "light_top_label"
+
+echo "=== 9. Scenarios: Timeline Quick View (Compacted Layout & Recovery) ==="
+pebble emu-time-format --emulator gabbro --format 24h
+pebble emu-battery --emulator gabbro --percent 86
+NOW="$(date +%s)"
+HIST_118=$(encode_history_hex \
+  100 102 104 108 112 116 120 124 \
+  128 132 130 128 126 124 122 120 \
+  119 118 118 118 118 118 118 118)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 \
+  ${KEY_CGM_TARGET_MIN}=80 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_WINDOW_MIN}=120 \
+  ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_118"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14_qv_baseline_118.png"
+verify_png "$OUT_DIR/14_qv_baseline_118.png" "light_green"
+
+pebble emu-set-timeline-quick-view --emulator gabbro on
+sleep 2
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14a_qv_light_118.png"
+verify_png "$OUT_DIR/14a_qv_light_118.png" "qv_light_green"
+
+# 14b: mmol/L 21.5 dbl-up + NO BT 7M (stale timestamp NOW-420, <600s trend TTL)
+NOW="$(date +%s)"
+HIST_388_STALE12=$(encode_history_hex \
+  170 182 195 210 226 242 258 274 \
+  290 306 320 334 348 360 370 378 \
+  384 386 388 388 388 65535 65535 65535)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 \
+  ${KEY_CGM_TARGET_MIN}=72 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_DEXCOM_VALUE}=388 ${KEY_DEXCOM_TREND}=1 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 420)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_388_STALE12"
+sleep 1
+pebble emu-bt-connection --emulator gabbro --connected no
+QV_BT_OK=0
+for _ in 1 2 3 4 5 6; do
+  sleep 10
+  pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14b_qv_mmol_215_stale.png"
+  if verify_png "$OUT_DIR/14b_qv_mmol_215_stale.png" "qv_blue_stale" 2>/dev/null; then
+    QV_BT_OK=1
+    break
+  fi
+done
+if [[ "$QV_BT_OK" -ne 1 ]]; then
+  verify_png "$OUT_DIR/14b_qv_mmol_215_stale.png" "qv_blue_stale"
+fi
+pebble emu-bt-connection --emulator gabbro --connected yes
+sleep 2
+
+# 14d: Dark 224 SingleUp in QV
+NOW="$(date +%s)"
+HIST_224=$(encode_history_hex \
+  126 132 138 146 154 162 170 176 \
+  182 188 192 196 200 204 208 212 \
+  214 216 218 220 221 222 224 224)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=1 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 \
+  ${KEY_CGM_TARGET_MIN}=80 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_DEXCOM_VALUE}=224 ${KEY_DEXCOM_TREND}=2 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_224"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14d_qv_dark_224.png"
+verify_png "$OUT_DIR/14d_qv_dark_224.png" "qv_dark_blue"
+
+# 14e: SETUP / PLUGIN ERR in QV
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_DEXCOM_STATUS}=2
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14e_qv_error_setup.png"
+verify_png "$OUT_DIR/14e_qv_error_setup.png" "qv_setup"
+
+# 14c: Recover from QV back to full-screen Light 118 ->
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 \
+  ${KEY_CGM_TARGET_MIN}=80 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_118"
+pebble emu-set-timeline-quick-view --emulator gabbro off
+sleep 2
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14c_qv_off_recovered.png"
+verify_png "$OUT_DIR/14c_qv_off_recovered.png" "light_green"
 
 pebble kill || true
 echo "=== All E2E checks & screenshots completed in $OUT_DIR ==="

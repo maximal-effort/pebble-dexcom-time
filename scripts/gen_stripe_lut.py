@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone generator for src/c/display/stripe_lut.h.
 
-Emits the locked production clinical time-stripe LUT for Pebble Round 2 (gabbro, 64-color RGB222 MIP):
+Emits the locked production clinical time-stripe LUT for 64-color RGB222 MIP displays (gabbro, emery):
   - Engine: BEST-PR (CK2-F on dense 3ch ramps + Q5-F on sparse ramps)
   - Contrast model: MIP-OKLab CR = 8.0:1 (frontlight / balanced indoor) with alpha_crosstalk = 0.43
   - Fade span: C (17 rows per side, 50% linear + 50% smoothstep)

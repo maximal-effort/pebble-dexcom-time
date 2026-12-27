@@ -3,6 +3,7 @@
 #include "time_layer.h"
 #include "time_format.h"
 #include "fonts.h"
+#include "layout.h"
 #include "theme.h"
 #include "stripe_lut.h"
 #include "fb_band_cache.h"
@@ -43,7 +44,7 @@ static void draw_stripe_fade(Layer *layer, GContext *ctx, FbBandCache *cache, bo
     if (rinfo.min_x > rinfo.max_x) {
       continue;
     }
-    int step = is_top ? (y - ys) : (ye - y);
+    int step = is_top ? ((17 - frame.size.h) + (y - ys)) : (16 - (y - ys));
     if (step < 0) step = 0;
     if (step >= 17) step = 16;
 
@@ -89,7 +90,7 @@ static void time_update_proc(Layer *layer, GContext *ctx) {
   }
   int asc = aa_font_get_ascent(f52);
   int cy = bounds.size.h / 2;
-  GRect box = GRect(16, cy - asc / 2, 228, asc + 6);
+  GRect box = GRect(0, cy - asc / 2, bounds.size.w, asc + 6);
 
   GBitmap *fb = graphics_capture_frame_buffer(ctx);
   if (!fb) {
@@ -168,6 +169,49 @@ void time_layer_set_stripe_state(int clinical_state) {
   }
   s_stripe_state = clamped;
   time_layer_mark_dirty_all();
+}
+
+void time_layer_set_compact_layout(GRect top_fade, GRect time_frame, GRect bot_fade, bool compact) {
+  bool changed = false;
+
+  fb_band_cache_set_bypass(&s_stripe_top_cache, compact);
+  fb_band_cache_set_bypass(&s_stripe_bot_cache, compact);
+
+  if (s_stripe_top_layer) {
+    GRect cur = layer_get_frame(s_stripe_top_layer);
+    if (!grect_equal(&cur, &top_fade)) {
+      layer_set_frame(s_stripe_top_layer, top_fade);
+      changed = true;
+    }
+    bool hide = (top_fade.size.h <= 0);
+    if (layer_get_hidden(s_stripe_top_layer) != hide) {
+      layer_set_hidden(s_stripe_top_layer, hide);
+      changed = true;
+    }
+  }
+  if (s_time_layer) {
+    GRect cur = layer_get_frame(s_time_layer);
+    if (!grect_equal(&cur, &time_frame)) {
+      layer_set_frame(s_time_layer, time_frame);
+      changed = true;
+    }
+  }
+  if (s_stripe_bot_layer) {
+    GRect cur = layer_get_frame(s_stripe_bot_layer);
+    if (!grect_equal(&cur, &bot_fade)) {
+      layer_set_frame(s_stripe_bot_layer, bot_fade);
+      changed = true;
+    }
+    bool hide = (bot_fade.size.h <= 0);
+    if (layer_get_hidden(s_stripe_bot_layer) != hide) {
+      layer_set_hidden(s_stripe_bot_layer, hide);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    time_layer_mark_dirty_all();
+  }
 }
 
 void time_layer_mark_dirty_all(void) {

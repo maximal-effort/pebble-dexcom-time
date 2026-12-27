@@ -3,18 +3,10 @@
 #include "dexcom_layer.h"
 #include "cgm_plot_math.h"
 #include "fonts.h"
+#include "layout.h"
 #include "theme.h"
 #include "time_layer.h"
 #include "fb_band_cache.h"
-
-// Plot geometry local to LAYOUT_DEXCOM_FRAME = GRect(0, 134, 260, 96)
-#define PLOT_X0_CENTERED             38
-#define PLOT_W_CENTERED              184
-#define PLOT_X0_OUTSIDE              42
-#define PLOT_W_OUTSIDE               180
-#define PLOT_Y0                      CGM_PLOT_Y0  // 4 local (138 screen)
-#define PLOT_H                       CGM_PLOT_H   // 73px (138..210 screen)
-#define PLOT_Y_MAX                   CGM_PLOT_Y_MAX
 
 // Cache versioning, TTLs, and flash checkpoint interval
 #define CGM_CONFIG_V2_MAGIC          0x54485232u
@@ -119,8 +111,16 @@ static int s_window_bins = CGM_DEFAULT_WINDOW_MIN / 5;
 static bool s_dynamic_max = false;
 static uint8_t s_glucose_unit = CGM_UNIT_MGDL;
 static int32_t s_effective_plot_max = CGM_DEFAULT_PLOT_MAX;
-static int s_plot_x0 = PLOT_X0_CENTERED;
-static int s_plot_w = PLOT_W_CENTERED;
+static int s_dexcom_y0 = 0;
+static int s_plot_y0 = LAYOUT_PLOT_Y0;
+static int s_plot_h = LAYOUT_PLOT_H;
+static int s_plot_x0_centered = LAYOUT_PLOT_X0_CENTERED;
+static int s_plot_w_centered = LAYOUT_PLOT_W_CENTERED;
+static int s_plot_x0_outside = LAYOUT_PLOT_X0_OUTSIDE;
+static int s_plot_w_outside = LAYOUT_PLOT_W_OUTSIDE;
+static bool s_is_compact = false;
+static int s_plot_x0 = LAYOUT_PLOT_X0_CENTERED;
+static int s_plot_w = LAYOUT_PLOT_W_CENTERED;
 static bool s_use_outside_y = false;
 
 static int s_value = 0;
@@ -159,11 +159,11 @@ static bool s_y_label_show[4];
 static bool s_show_tgt_max = true;
 static bool s_show_tgt_min = true;
 static bool s_share_max = false;
-static int s_y_grid_top = PLOT_Y0;
+static int s_y_grid_top = LAYOUT_PLOT_Y0;
 static int16_t s_y_label_x[4];
 static int16_t s_y_label_y[4];
 static int16_t s_y_label_w[4];
-static int s_y_label_max_right = PLOT_X0_CENTERED + 16;
+static int s_y_label_max_right = LAYOUT_PLOT_X0_CENTERED + 16;
 static char s_x_left[8] = "-2h";
 static char s_x_mid[8] = "-1h";
 static int16_t s_x_left_w = 0;
@@ -253,6 +253,7 @@ static void clear_history(void) {
   s_has_any_plot_point = false;
 }
 
+#if defined(PBL_ROUND)
 static int isqrt_int(int n) {
   if (n <= 0) {
     return 0;
@@ -265,6 +266,7 @@ static int isqrt_int(int n) {
   }
   return x;
 }
+#endif
 
 static void recompute_bin_x(void) {
   s_window_bins = s_window_min / 5;
@@ -289,7 +291,7 @@ static void recompute_plot_thresholds(void) {
     s_thresholds.plot_min
   };
   for (int i = 0; i < 4; i++) {
-    s_y_ideals[i] = cgm_map_y((int)vals[i], s_thresholds.plot_min, s_effective_plot_max, PLOT_Y0, PLOT_H);
+    s_y_ideals[i] = cgm_map_y((int)vals[i], s_thresholds.plot_min, s_effective_plot_max, s_plot_y0, s_plot_h);
     cgm_format_threshold_label(vals[i], s_glucose_unit, s_thresh_labels[i], sizeof(s_thresh_labels[i]));
   }
 
@@ -376,8 +378,8 @@ static void recompute_plot_thresholds(void) {
       }
     }
   }
-  int next_x0 = use_outside ? PLOT_X0_OUTSIDE : PLOT_X0_CENTERED;
-  int next_w = use_outside ? PLOT_W_OUTSIDE : PLOT_W_CENTERED;
+  int next_x0 = use_outside ? s_plot_x0_outside : s_plot_x0_centered;
+  int next_w = use_outside ? s_plot_w_outside : s_plot_w_centered;
   s_use_outside_y = use_outside;
   if (next_x0 != s_plot_x0 || next_w != s_plot_w) {
     s_plot_x0 = next_x0;
@@ -399,12 +401,16 @@ static void recompute_plot_thresholds(void) {
     int tw = lf ? aa_font_measure_width(lf, s_thresh_labels[i]) : 32;
     int tx = s_use_outside_y ? (s_plot_x0 - 3 - tw) : (y_axis_cx - tw / 2);
 
-    int bottom_sy = LAYOUT_DEXCOM_FRAME.origin.y + ys[i] + asc16;
+#if defined(PBL_ROUND)
+    int bottom_sy = s_dexcom_y0 + ys[i] + asc16;
     int dy = bottom_sy - 130;
     int sq = 126 * 126 - dy * dy;
     int dx = (sq > 0) ? isqrt_int(sq) : 0;
     int min_safe_x = 130 - dx;
     if (tx < min_safe_x) tx = min_safe_x;
+#else
+    if (tx < LAYOUT_Y_LABEL_MIN_X) tx = LAYOUT_Y_LABEL_MIN_X;
+#endif
 
     s_y_label_x[i] = (int16_t)tx;
     s_y_label_y[i] = (int16_t)ys[i];
@@ -450,7 +456,7 @@ static void recompute_plot_points(int now) {
     uint16_t v = shifted[start_idx + i];
     if (cgm_is_valid_bin(v)) {
       int iv = (int)v;
-      s_cached_y[i] = (int16_t)cgm_map_y(iv, s_thresholds.plot_min, s_effective_plot_max, PLOT_Y0, PLOT_H);
+      s_cached_y[i] = (int16_t)cgm_map_y(iv, s_thresholds.plot_min, s_effective_plot_max, s_plot_y0, s_plot_h);
       // Red strictly when off the configured Y-axis (< plot_min or > plot_max)
       s_cached_off_chart[i] = cgm_is_off_chart(iv, s_thresholds.plot_min, s_thresholds.plot_max, s_glucose_unit) ? 1 : 0;
       any_pt = true;
@@ -536,65 +542,67 @@ static void update_hero_layout(int now) {
       snprintf(s_hero_text, sizeof(s_hero_text), "%s?", val_buf);
     }
 
-    AaFont *f62 = app_font_rubik_62();
+    AaFont *f_lg = app_font_hero_large();
     AaFont *f52 = app_font_rubik_52();
     AaFont *f16 = app_font_rubik_16();
     int asc16 = f16 ? aa_font_get_ascent(f16) : 12;
-    int x_label_y = PLOT_Y_MAX - (asc16 / 2);
+    int plot_y_max = s_plot_y0 + s_plot_h - 1;
+    int x_label_y = plot_y_max - (asc16 / 2);
 
     bool is_double = (s_wm_arrow_trend == 1 || s_wm_arrow_trend == 7);
-    int base_arrow_w = is_double ? 36 : 32;
+    int base_arrow_w = is_double ? LAYOUT_HERO_BASE_ARROW_DBL : LAYOUT_HERO_BASE_ARROW_SGL;
 
     int safe_wm_left = s_y_label_max_right + 3;
-    int safe_wm_right = s_plot_x0 + s_plot_w - 3;
+    int safe_wm_right = s_plot_x0 + s_plot_w - LAYOUT_SAFE_WM_RIGHT_PAD;
     int avail_wm_w = safe_wm_right - safe_wm_left;
 
-    // 3-tier ladder (62 -> 52 -> 44) with proportional arrow scaling (100% / 82% / 72%)
+    // 3-tier ladder (hero_large -> 52 -> 44) with proportional arrow scaling
+    int max_wm_h = x_label_y - 2 - s_plot_y0;
     AaFont *chosen = NULL;
-    uint8_t chosen_scale = 100;
+    uint8_t chosen_scale = LAYOUT_HERO_LG_SCALE;
     if (s_value > 39 && s_value < 401) {
-      if (f62) {
-        int w = aa_font_measure_width(f62, s_hero_text);
-        int aw = s_wm_has_arrow ? ((base_arrow_w * 100 + 50) / 100) : 0;
+      if (f_lg && aa_font_get_ascent(f_lg) <= max_wm_h) {
+        int w = aa_font_measure_width(f_lg, s_hero_text);
+        int aw = s_wm_has_arrow ? ((base_arrow_w * LAYOUT_HERO_LG_SCALE + 50) / 100) : 0;
         int gap = s_wm_has_arrow ? ((w + 6 + aw <= avail_wm_w) ? 6 : 4) : 0;
         if (w + gap + aw <= avail_wm_w) {
-          chosen = f62;
-          chosen_scale = 100;
+          chosen = f_lg;
+          chosen_scale = LAYOUT_HERO_LG_SCALE;
         }
       }
-      if (!chosen && f52) {
+      if (!chosen && f52 && aa_font_get_ascent(f52) <= max_wm_h) {
         int w = aa_font_measure_width(f52, s_hero_text);
-        int aw = s_wm_has_arrow ? ((base_arrow_w * 82 + 50) / 100) : 0;
+        int aw = s_wm_has_arrow ? ((base_arrow_w * LAYOUT_HERO_MD_SCALE + 50) / 100) : 0;
         int gap = s_wm_has_arrow ? ((w + 6 + aw <= avail_wm_w) ? 6 : 4) : 0;
         if (w + gap + aw <= avail_wm_w) {
           chosen = f52;
-          chosen_scale = 82;
+          chosen_scale = LAYOUT_HERO_MD_SCALE;
         }
       }
       if (!chosen) {
         AaFont *f44 = app_font_rubik_44();
         if (f44) {
           chosen = f44;
-          chosen_scale = 72;
+          chosen_scale = LAYOUT_HERO_SM_SCALE;
         } else if (f52) {
           chosen = f52;
-          chosen_scale = 82;
+          chosen_scale = LAYOUT_HERO_MD_SCALE;
         } else {
-          chosen = f62;
-          chosen_scale = 100;
+          chosen = f_lg;
+          chosen_scale = LAYOUT_HERO_LG_SCALE;
         }
       }
     } else {
       AaFont *f44 = app_font_rubik_44();
       if (f44) {
         chosen = f44;
-        chosen_scale = 72;
+        chosen_scale = LAYOUT_HERO_SM_SCALE;
       } else if (f52) {
         chosen = f52;
-        chosen_scale = 82;
+        chosen_scale = LAYOUT_HERO_MD_SCALE;
       } else {
-        chosen = f62;
-        chosen_scale = 100;
+        chosen = f_lg;
+        chosen_scale = LAYOUT_HERO_LG_SCALE;
       }
     }
     s_wm_arrow_scale_pct = chosen_scale;
@@ -610,8 +618,9 @@ static void update_hero_layout(int now) {
       if (wm_x < safe_wm_left) wm_x = safe_wm_left;
       if (wm_x + total_w > safe_wm_right) wm_x = safe_wm_right - total_w;
       if (wm_x < safe_wm_left) wm_x = safe_wm_left;
-      int wm_y = PLOT_Y0 + (PLOT_H - asc) / 2;
+      int wm_y = s_plot_y0 + (s_plot_h - asc) / 2;
       if (wm_y + asc > x_label_y - 2) wm_y = x_label_y - 2 - asc;
+      if (wm_y < 0) wm_y = 0;
 
       s_wm_w = bw;
       s_wm_x = wm_x;
@@ -624,9 +633,11 @@ static void update_hero_layout(int now) {
       if (show_age_pill && f16) {
         int aw = aa_font_measure_width(f16, s_age_text);
         int ax = s_plot_x0 + s_plot_w - aw - 7;
-        int y_ref = s_show_tgt_min ? s_y_ideals[2] : PLOT_Y_MAX;
+        int y_ref = s_show_tgt_min ? s_y_ideals[2] : plot_y_max;
         int ay = y_ref - asc16 - 4;
-        if (ay < PLOT_Y0 + 2) ay = PLOT_Y0 + 2;
+        int max_ay = x_label_y - 3 - asc16;
+        if (ay > max_ay) ay = max_ay;
+        if (ay < s_plot_y0 + 2) ay = s_plot_y0 + 2;
 
         // Pill rect including 2px/1px padding
         int p_l = ax - 2, p_r = ax + aw + 2;
@@ -635,7 +646,7 @@ static void update_hero_layout(int now) {
         // First try shifting arrow up above preferred pill slot (classic 262 ↗ 8M look)
         if (s_wm_has_arrow) {
           int arrow_cy_up = s_wm_y + asc / 2 - 10;
-          if (arrow_cy_up - arrow_half_h < PLOT_Y0) arrow_cy_up = PLOT_Y0 + arrow_half_h;
+          if (arrow_cy_up - arrow_half_h < s_plot_y0) arrow_cy_up = s_plot_y0 + arrow_half_h;
           s_wm_arrow_cy = arrow_cy_up;
         }
 
@@ -648,9 +659,15 @@ static void update_hero_layout(int now) {
                          (p_t < s_wm_arrow_cy + arrow_half_h) && (p_b > s_wm_arrow_cy - arrow_half_h);
 
         if (hit_text || hit_arrow) {
+          int min_shifted_wm_y =
+#if defined(PBL_PLATFORM_EMERY)
+            s_plot_y0 + 4;
+#else
+            s_is_compact ? (s_plot_y0 + 4) : s_plot_y0;
+#endif
           // Option A: shift watermark text cleanly above pill (e.g. HIGH ↑↑ + NO BT at default bounds)
           int shifted_wm_y = p_t - 2 - asc;
-          if (shifted_wm_y >= PLOT_Y0 && !hit_arrow) {
+          if (shifted_wm_y >= min_shifted_wm_y && !hit_arrow) {
             s_wm_y = shifted_wm_y;
             s_wm_arrow_cy = s_wm_y + asc / 2;
           } else {
@@ -670,21 +687,64 @@ static void update_hero_layout(int now) {
             } else {
               // Option C: bottom-right slot clear of X-axis labels; nudge watermark up if space allows
               int ay_bot = x_label_y - 3 - asc16;
-              if (ay_bot < PLOT_Y0 + 2) ay_bot = PLOT_Y0 + 2;
+#if defined(PBL_PLATFORM_EMERY)
+              if (s_show_tgt_min && (y_ref - asc16 - 2) < ay_bot) {
+                ay_bot = y_ref - asc16 - 2;
+              }
+#endif
+              if (ay_bot < s_plot_y0 + 2) ay_bot = s_plot_y0 + 2;
               int shifted_bot_wm_y = (ay_bot - 1) - 2 - asc;
               ay = ay_bot;
-              if (shifted_bot_wm_y >= PLOT_Y0) {
-                bool bot_hits_text = (p_l < s_wm_x + s_wm_w + 2) && (p_r > s_wm_x - 2) &&
-                                     (ay_bot - 1 < s_wm_y + asc + 1) && (ay_bot + asc16 + 1 > s_wm_y - 1);
-                bool bot_hits_arrow = s_wm_has_arrow &&
-                                      (p_l < s_wm_arrow_cx + arr_half_w) && (p_r > s_wm_arrow_cx - arr_half_w) &&
-                                      (ay_bot - 1 < arrow_cy_center + arrow_half_h) &&
-                                      (ay_bot + asc16 + 1 > arrow_cy_center - arrow_half_h);
-                if (bot_hits_text || bot_hits_arrow) {
+              bool bot_hits_text = (p_l < s_wm_x + s_wm_w + 2) && (p_r > s_wm_x - 2) &&
+                                   (ay_bot - 1 < s_wm_y + asc + 1) && (ay_bot + asc16 + 1 > s_wm_y - 1);
+              bool bot_hits_arrow = s_wm_has_arrow &&
+                                    (p_l < s_wm_arrow_cx + arr_half_w) && (p_r > s_wm_arrow_cx - arr_half_w) &&
+                                    (ay_bot - 1 < arrow_cy_center + arrow_half_h) &&
+                                    (ay_bot + asc16 + 1 > arrow_cy_center - arrow_half_h);
+              if (bot_hits_text || bot_hits_arrow) {
+                if (shifted_bot_wm_y >= min_shifted_wm_y) {
                   s_wm_y = shifted_bot_wm_y;
+                  s_wm_arrow_cy = s_wm_y + asc / 2;
+                } else {
+#if defined(PBL_PLATFORM_EMERY)
+                  bool allow_f44_fallback = true;
+#else
+                  bool allow_f44_fallback = s_is_compact;
+#endif
+                  if (allow_f44_fallback) {
+                    // Fallback: step down to f44 so reading/arrow stay cleanly above age pill and top dots
+                    AaFont *f44 = app_font_rubik_44();
+                    if (f44 && s_wm_font != f44) {
+                      s_wm_font = f44;
+                      s_wm_arrow_scale_pct = LAYOUT_HERO_SM_SCALE;
+                      int aw44 = s_wm_has_arrow ? ((base_arrow_w * LAYOUT_HERO_SM_SCALE + 50) / 100) : 0;
+                      int bw44 = aa_font_measure_width(f44, s_hero_text);
+                      int asc44 = aa_font_get_ascent(f44);
+                      int gap44 = s_wm_has_arrow ? ((bw44 + 6 + aw44 <= avail_wm_w - 4) ? 6 : 4) : 0;
+                      int total44 = bw44 + gap44 + aw44;
+                      int wm_x44 = s_plot_x0 + (s_plot_w - total44) / 2;
+                      if (wm_x44 < safe_wm_left) wm_x44 = safe_wm_left;
+                      if (wm_x44 + total44 > safe_wm_right) wm_x44 = safe_wm_right - total44;
+                      if (wm_x44 < safe_wm_left) wm_x44 = safe_wm_left;
+                      int wm_y44 = (ay_bot - 1) - 2 - asc44;
+                      if (wm_y44 < min_shifted_wm_y) {
+                        wm_y44 = (s_plot_y0 + 3 <= (ay_bot - 1) - 2 - asc44) ? (s_plot_y0 + 3) : s_plot_y0;
+                      }
+                      s_wm_w = bw44;
+                      s_wm_x = wm_x44;
+                      s_wm_y = wm_y44;
+                      s_wm_arrow_cx = wm_x44 + bw44 + gap44 + aw44 / 2;
+                      s_wm_arrow_cy = wm_y44 + asc44 / 2;
+                    } else {
+                      s_wm_arrow_cy = s_wm_y + asc / 2;
+                    }
+                  } else {
+                    s_wm_arrow_cy = s_wm_y + asc / 2;
+                  }
                 }
+              } else {
+                s_wm_arrow_cy = s_wm_y + asc / 2;
               }
-              s_wm_arrow_cy = s_wm_y + asc / 2;
             }
           }
         }
@@ -966,14 +1026,24 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
       int hw = aa_font_measure_width(f22, s_hero_text);
       int sw = aa_font_measure_width(f16, s_sub_text);
       int total_h = asc22 + 5 + asc16;
-      int hy = PLOT_Y0 + (PLOT_H - total_h) / 2;
+      int hy = s_plot_y0 + (s_plot_h - total_h) / 2;
       int sy = hy + asc22 + 5;
-      int h_bx = s_plot_x0 + (s_plot_w - hw) / 2 - 4;
-      int s_bx = s_plot_x0 + (s_plot_w - sw) / 2 - 3;
+      int area_l = s_y_label_max_right + 2;
+      int area_r = s_plot_x0 + s_plot_w - 2;
+      if (area_l > area_r) area_l = s_plot_x0;
+      int area_w = area_r - area_l;
+      int h_bx = area_l + (area_w - hw) / 2 - 4;
+      int s_bx = area_l + (area_w - sw) / 2 - 3;
+      if (h_bx < area_l) h_bx = area_l;
+      if (s_bx < area_l) s_bx = area_l;
+      int h_bw = hw + 8;
+      int s_bw = sw + 6;
+      if (h_bx + h_bw > area_r + 2) h_bw = (area_r + 2) - h_bx;
+      if (s_bx + s_bw > area_r + 2) s_bw = (area_r + 2) - s_bx;
 
       graphics_context_set_fill_color(ctx, t->bg);
-      graphics_fill_rect(ctx, GRect(h_bx, hy - 2, hw + 8, asc22 + 6), 3, GCornersAll);
-      graphics_fill_rect(ctx, GRect(s_bx, sy - 4, sw + 6, asc16 + 6), 3, GCornersAll);
+      graphics_fill_rect(ctx, GRect(h_bx, hy - 2, h_bw, asc22 + 6), 3, GCornersAll);
+      graphics_fill_rect(ctx, GRect(s_bx, sy - 4, s_bw, asc16 + 6), 3, GCornersAll);
 
       GColor status_col = (s_status_tone == STATUS_TONE_WARN) ? t->status_warn
                         : (s_status_tone == STATUS_TONE_ERROR) ? t->status_error
@@ -982,10 +1052,10 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
       if (fb) {
         GRect fb_bounds = gbitmap_get_bounds(fb);
         aa_font_draw_text_fb_solid(fb, fb_bounds, layer, f22, s_hero_text,
-                                   GRect(s_plot_x0, hy, s_plot_w, asc22 + 2),
+                                   GRect(area_l, hy, area_w, asc22 + 2),
                                    GTextAlignmentCenter, status_col, t->bg);
         aa_font_draw_text_fb_solid(fb, fb_bounds, layer, f16, s_sub_text,
-                                   GRect(s_plot_x0, sy, s_plot_w, asc16 + 2),
+                                   GRect(area_l, sy, area_w, asc16 + 2),
                                    GTextAlignmentCenter, t->ink_secondary, t->bg);
         graphics_release_frame_buffer(ctx, fb);
       }
@@ -1106,10 +1176,18 @@ void dexcom_layer_init(Layer *window_layer) {
   s_wm_font = NULL;
   s_dynamic_max = false;
   s_glucose_unit = CGM_UNIT_MGDL;
-  s_plot_x0 = PLOT_X0_CENTERED;
-  s_plot_w = PLOT_W_CENTERED;
+  s_dexcom_y0 = LAYOUT_DEXCOM_FRAME.origin.y;
+  s_plot_y0 = LAYOUT_PLOT_Y0;
+  s_plot_h = LAYOUT_PLOT_H;
+  s_plot_x0_centered = LAYOUT_PLOT_X0_CENTERED;
+  s_plot_w_centered = LAYOUT_PLOT_W_CENTERED;
+  s_plot_x0_outside = LAYOUT_PLOT_X0_OUTSIDE;
+  s_plot_w_outside = LAYOUT_PLOT_W_OUTSIDE;
+  s_is_compact = false;
+  s_plot_x0 = s_plot_x0_centered;
+  s_plot_w = s_plot_w_centered;
   s_use_outside_y = false;
-  s_wm_arrow_scale_pct = 100;
+  s_wm_arrow_scale_pct = LAYOUT_HERO_LG_SCALE;
   for (int i = 0; i < 4; i++) {
     s_y_label_font[i] = NULL;
   }
@@ -1438,6 +1516,51 @@ void dexcom_layer_update_age(int now) {
   }
 
   if (dirty) {
+    dexcom_layer_mark_dirty();
+  }
+}
+
+void dexcom_layer_set_compact_layout(GRect frame, int plot_x0_c, int plot_w_c, int plot_x0_o, int plot_w_o,
+                                     int plot_y0, int plot_h, bool compact) {
+  bool frame_changed = false;
+  bool metrics_changed = (s_dexcom_y0 != frame.origin.y) ||
+                         (s_plot_x0_centered != plot_x0_c) ||
+                         (s_plot_w_centered != plot_w_c) ||
+                         (s_plot_x0_outside != plot_x0_o) ||
+                         (s_plot_w_outside != plot_w_o) ||
+                         (s_plot_y0 != plot_y0) ||
+                         (s_plot_h != plot_h) ||
+                         (s_is_compact != compact);
+
+  fb_band_cache_set_bypass(&s_dexcom_cache, compact);
+
+  if (s_dexcom_layer) {
+    GRect cur = layer_get_frame(s_dexcom_layer);
+    if (!grect_equal(&cur, &frame)) {
+      layer_set_frame(s_dexcom_layer, frame);
+      frame_changed = true;
+    }
+  }
+
+  if (metrics_changed) {
+    s_dexcom_y0 = frame.origin.y;
+    s_plot_x0_centered = plot_x0_c;
+    s_plot_w_centered = plot_w_c;
+    s_plot_x0_outside = plot_x0_o;
+    s_plot_w_outside = plot_w_o;
+    s_plot_y0 = plot_y0;
+    s_plot_h = plot_h;
+    s_is_compact = compact;
+    s_plot_x0 = s_use_outside_y ? s_plot_x0_outside : s_plot_x0_centered;
+    s_plot_w = s_use_outside_y ? s_plot_w_outside : s_plot_w_centered;
+
+    int now = (int)time(NULL);
+    recompute_bin_x();
+    recompute_plot_points(now);
+    update_hero_layout(now);
+  }
+
+  if (frame_changed || metrics_changed) {
     dexcom_layer_mark_dirty();
   }
 }

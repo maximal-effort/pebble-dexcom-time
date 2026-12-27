@@ -29,6 +29,8 @@ void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target
 void dexcom_layer_set_status(int status);
 void dexcom_layer_set_bt_connected(bool connected);
 void dexcom_layer_update_age(int now);
+void dexcom_layer_set_compact_layout(GRect frame, int plot_x0_c, int plot_w_c, int plot_x0_o, int plot_w_o,
+                                     int plot_y0, int plot_h, bool compact);
 void dexcom_layer_mark_dirty(void);
 int dexcom_layer_get_last_timestamp(void);
 int dexcom_layer_get_delta_timestamp(void);

@@ -1,6 +1,6 @@
 #include "fonts.h"
 
-static AaFont *s_rubik_62 = NULL;
+static AaFont *s_hero_large = NULL;
 static AaFont *s_rubik_44 = NULL;
 static AaFont *s_rubik_52 = NULL;
 static AaFont *s_rubik_52_outline = NULL;
@@ -10,7 +10,11 @@ static AaFont *s_rubik_16 = NULL;
 static AaFont *s_rubik_16_med = NULL;
 
 void app_fonts_init(void) {
-  s_rubik_62         = aa_font_load(RESOURCE_ID_AAF_RUBIK_62);
+#if defined(PBL_PLATFORM_EMERY)
+  s_hero_large       = aa_font_load(RESOURCE_ID_AAF_RUBIK_56);
+#else
+  s_hero_large       = aa_font_load(RESOURCE_ID_AAF_RUBIK_62);
+#endif
   s_rubik_44         = NULL; // Lazy-loaded only for LOW/HIGH or wide hero fallback
   s_rubik_52         = aa_font_load(RESOURCE_ID_AAF_RUBIK_52);
   s_rubik_52_outline = aa_font_load(RESOURCE_ID_AAF_RUBIK_52_OUTLINE);
@@ -21,7 +25,7 @@ void app_fonts_init(void) {
 }
 
 void app_fonts_deinit(void) {
-  aa_font_unload(s_rubik_62);         s_rubik_62 = NULL;
+  aa_font_unload(s_hero_large);       s_hero_large = NULL;
   aa_font_unload(s_rubik_44);         s_rubik_44 = NULL;
   aa_font_unload(s_rubik_52);         s_rubik_52 = NULL;
   aa_font_unload(s_rubik_52_outline); s_rubik_52_outline = NULL;
@@ -31,7 +35,10 @@ void app_fonts_deinit(void) {
   aa_font_unload(s_rubik_16_med);     s_rubik_16_med = NULL;
 }
 
-AaFont *app_font_rubik_62(void)         { return s_rubik_62; }
+AaFont *app_font_hero_large(void)      { return s_hero_large; }
+#if !defined(PBL_PLATFORM_EMERY)
+AaFont *app_font_rubik_62(void)         { return s_hero_large; }
+#endif
 AaFont *app_font_rubik_44(void) {
   if (!s_rubik_44) {
     s_rubik_44 = aa_font_load(RESOURCE_ID_AAF_RUBIK_44);

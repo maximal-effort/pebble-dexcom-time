@@ -2,7 +2,7 @@
   "name": "pebble-dexcom-time",
   "author": "maximal-effort",
   "version": "1.0.0",
-  "description": "Circular Pebble Round 2 (gabbro) watchface displaying time, date, weather, battery, and real-time glucose graphs via Pebble plugins.",
+  "description": "Pebble Round 2 (gabbro) and Pebble Time 2 (emery) watchface displaying time, date, weather, battery, and real-time glucose graphs via Pebble plugins.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -15,13 +15,14 @@
     "pebble-app",
     "watchface",
     "gabbro",
+    "emery",
     "dexcom",
     "glucose",
     "weather"
   ],
   "private": true,
   "scripts": {
-    "test": "node --test tests/pkjs/*.test.js && gcc -std=c11 -Wall -Wextra -Werror -Itests/c/stubs -Isrc/c tests/c/test_watchface.c src/c/display/cgm_plot_math.c src/c/display/time_format.c src/c/display/theme_logic.c src/c/comms/poll_scheduler.c -o /tmp/test_watchface && /tmp/test_watchface"
+    "test": "node --test tests/pkjs/*.test.js && gcc -std=c11 -Wall -Wextra -Werror -Itests/c/stubs -Isrc/c tests/c/test_watchface.c src/c/display/cgm_plot_math.c src/c/display/time_format.c src/c/display/theme_logic.c src/c/comms/poll_scheduler.c -o /tmp/test_watchface && /tmp/test_watchface && gcc -std=c11 -Wall -Wextra -Werror -DPBL_PLATFORM_EMERY -Itests/c/stubs -Isrc/c tests/c/test_watchface.c src/c/display/cgm_plot_math.c src/c/display/time_format.c src/c/display/theme_logic.c src/c/comms/poll_scheduler.c -o /tmp/test_watchface_emery && /tmp/test_watchface_emery"
   },
   "pebble": {
     "displayName": "Dexcom Time",
@@ -31,7 +32,8 @@
     "enableMultiJS": true,
     "configPage": "src/pkjs/config.html",
     "targetPlatforms": [
-      "gabbro"
+      "gabbro",
+      "emery"
     ],
     "capabilities": [
       "configurable"
@@ -87,7 +89,18 @@
         {
           "type": "raw",
           "name": "AAF_RUBIK_62",
-          "file": "fonts/rubik_62.aaf"
+          "file": "fonts/rubik_62.aaf",
+          "targetPlatforms": [
+            "gabbro"
+          ]
+        },
+        {
+          "type": "raw",
+          "name": "AAF_RUBIK_56",
+          "file": "fonts/rubik_56.aaf",
+          "targetPlatforms": [
+            "emery"
+          ]
         },
         {
           "type": "raw",

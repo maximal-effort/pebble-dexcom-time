@@ -3,6 +3,7 @@
 #include "date_layer.h"
 #include "time_format.h"
 #include "fonts.h"
+#include "layout.h"
 #include "theme.h"
 
 static Layer *s_date_layer = NULL;
@@ -11,7 +12,7 @@ static char s_date_month_buffer[16] = "";
 static int s_last_mday = -1;
 static int s_last_mon = -1;
 static int s_day_w = 0;
-static int s_mon_x = 22;
+static int s_mon_x = LAYOUT_DATE_ICON_X;
 static int s_mon_box_w = 0;
 
 static void draw_calendar_icon(GContext *ctx, int x, int y, GColor color) {
@@ -32,22 +33,21 @@ static void date_update_proc(Layer *layer, GContext *ctx) {
     return;
   }
 
-  // Layer origin is (34, 20); screen targets: icon (56, 26), day (73, 24), date y=44
-  int icon_x = 22;
-  int icon_y = 6;
+  int icon_x = LAYOUT_DATE_ICON_X;
+  int icon_y = LAYOUT_DATE_ICON_Y;
   draw_calendar_icon(ctx, icon_x, icon_y, t->ink_primary);
 
-  int day_x = 39;
+  int day_x = LAYOUT_DATE_DAY_X;
   GBitmap *fb = graphics_capture_frame_buffer(ctx);
   if (!fb) {
     return;
   }
   GRect fb_bounds = gbitmap_get_bounds(fb);
   aa_font_draw_text_fb_solid(fb, fb_bounds, layer, f22, s_date_day_buffer,
-                             GRect(day_x, 4, s_day_w + 2, 20),
+                             GRect(day_x, LAYOUT_DATE_DAY_Y, s_day_w + 2, 20),
                              GTextAlignmentLeft, t->ink_primary, t->bg);
   aa_font_draw_text_fb_solid(fb, fb_bounds, layer, f18, s_date_month_buffer,
-                             GRect(s_mon_x, 24, s_mon_box_w, 15),
+                             GRect(s_mon_x, LAYOUT_DATE_MON_Y, s_mon_box_w, 15),
                              GTextAlignmentCenter, t->ink_secondary, t->bg);
   graphics_release_frame_buffer(ctx, fb);
 }
@@ -58,7 +58,7 @@ void date_layer_init(Layer *window_layer) {
   s_last_mday = -1;
   s_last_mon = -1;
   s_day_w = 0;
-  s_mon_x = 22;
+  s_mon_x = LAYOUT_DATE_ICON_X;
   s_mon_box_w = 0;
   s_date_layer = layer_create(LAYOUT_DATE_FRAME);
   layer_set_update_proc(s_date_layer, date_update_proc);
@@ -93,8 +93,8 @@ void date_layer_update(const struct tm *tick_time) {
 
   AaFont *f22 = app_font_rubik_22();
   AaFont *f18 = app_font_rubik_18();
-  int icon_x = 22;
-  int day_x = 39;
+  int icon_x = LAYOUT_DATE_ICON_X;
+  int day_x = LAYOUT_DATE_DAY_X;
   int day_w = f22 ? aa_font_measure_width(f22, s_date_day_buffer) : 0;
   int span_w = (day_x + day_w) - icon_x;
   int mon_w = f18 ? aa_font_measure_width(f18, s_date_month_buffer) : 0;
@@ -106,6 +106,12 @@ void date_layer_update(const struct tm *tick_time) {
   s_mon_box_w = mon_box_w;
 
   date_layer_mark_dirty();
+}
+
+void date_layer_set_hidden(bool hidden) {
+  if (s_date_layer && layer_get_hidden(s_date_layer) != hidden) {
+    layer_set_hidden(s_date_layer, hidden);
+  }
 }
 
 void date_layer_mark_dirty(void) {

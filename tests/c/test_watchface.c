@@ -9,6 +9,7 @@
 
 #include "comms/poll_scheduler.h"
 #include "display/cgm_plot_math.h"
+#include "display/layout.h"
 #include "display/theme_logic.h"
 #include "display/time_format.h"
 
@@ -1006,6 +1007,105 @@ static void test_glucose_units(void) {
   assert(cgm_clinical_state_unit(65, 4, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_RED);
 }
 
+static void test_layout_and_quick_view(void) {
+  /* Full-screen bounds and key invariants for both platforms */
+  assert(GABBRO_DISPLAY_W == 260 && GABBRO_DISPLAY_H == 260);
+  assert(GABBRO_DATE_X + GABBRO_DATE_W <= GABBRO_WEATHER_X);
+  assert(GABBRO_STRIPE_TOP_Y + GABBRO_STRIPE_TOP_H <= GABBRO_TIME_Y);
+  assert(GABBRO_TIME_Y + GABBRO_TIME_H <= GABBRO_STRIPE_BOT_Y);
+  assert(GABBRO_STRIPE_BOT_Y + GABBRO_STRIPE_BOT_H <= GABBRO_DEXCOM_Y);
+  assert(GABBRO_DEXCOM_Y + GABBRO_DEXCOM_H <= GABBRO_BATTERY_Y);
+  assert(GABBRO_BATTERY_Y + GABBRO_BATTERY_H <= GABBRO_DISPLAY_H);
+
+  assert(EMERY_DISPLAY_W == 200 && EMERY_DISPLAY_H == 228);
+  assert(EMERY_DATE_MON_Y == 27 && EMERY_WEATHER_RANGE_Y == 27);
+  assert(EMERY_DATE_X + EMERY_DATE_W <= EMERY_WEATHER_X);
+  assert(EMERY_STRIPE_TOP_Y + EMERY_STRIPE_TOP_H <= EMERY_TIME_Y);
+  assert(EMERY_TIME_Y + EMERY_TIME_H <= EMERY_STRIPE_BOT_Y);
+  assert(EMERY_STRIPE_BOT_Y + EMERY_STRIPE_BOT_H <= EMERY_DEXCOM_Y);
+  assert(EMERY_DEXCOM_Y + EMERY_DEXCOM_H <= EMERY_BATTERY_Y);
+  assert(EMERY_BATTERY_Y + EMERY_BATTERY_H <= EMERY_DISPLAY_H);
+
+  /* gabbro Quick View: animation ticks (215..259) cap dex_h to GABBRO_DEXCOM_H */
+  CompactLayout g250 = layout_compute_compact_gabbro(250);
+  assert(g250.dexcom_frame.origin.y == GABBRO_QV_DEXCOM_Y);
+  assert(g250.dexcom_frame.size.h == GABBRO_DEXCOM_H);
+  assert(g250.plot_y0 == GABBRO_QV_PLOT_Y0);
+  assert(g250.plot_h == GABBRO_DEXCOM_H - GABBRO_QV_PLOT_BOTTOM_PAD);
+
+  /* gabbro Quick View: standard 161px */
+  CompactLayout g161 = layout_compute_compact_gabbro(161);
+  assert(g161.top_fade.origin.y == 16 && g161.top_fade.size.h == 12);
+  assert(g161.time_frame.origin.y == 28 && g161.time_frame.size.h == 41);
+  assert(g161.bot_fade.origin.y == 69 && g161.bot_fade.size.h == 9);
+  assert(g161.dexcom_frame.origin.y == 79 && g161.dexcom_frame.size.h == 82);
+  assert(g161.dexcom_frame.origin.y >= g161.bot_fade.origin.y + g161.bot_fade.size.h + 1);
+  assert(g161.plot_x0_centered == 32 && g161.plot_w_centered == 196);
+  assert(g161.plot_x0_outside == 36 && g161.plot_w_outside == 192);
+  assert(g161.plot_y0 == 6 && g161.plot_h == 68 && g161.plot_h >= 66);
+  assert(g161.dexcom_frame.origin.y + g161.dexcom_frame.size.h <= 161);
+
+  /* gabbro Quick View: 140px (just above 135px overshoot threshold) */
+  CompactLayout g140 = layout_compute_compact_gabbro(140);
+  assert(g140.top_fade.size.h == 12 && g140.bot_fade.size.h == 9);
+  assert(g140.time_frame.origin.y == 28 && g140.time_frame.size.h == 41);
+  assert(g140.dexcom_frame.origin.y == 79 && g140.dexcom_frame.size.h == 61);
+  assert(g140.plot_y0 == 6 && g140.plot_h == 47);
+  assert(g140.dexcom_frame.origin.y + g140.dexcom_frame.size.h <= 140);
+
+  /* gabbro Quick View: 120px overshoot */
+  CompactLayout g120 = layout_compute_compact_gabbro(120);
+  assert(g120.top_fade.size.h == 0 && g120.bot_fade.size.h == 0);
+  assert(g120.time_frame.origin.y == 14 && g120.time_frame.size.h == 41);
+  assert(g120.dexcom_frame.origin.y == 55 && g120.dexcom_frame.size.h == 65);
+  assert(g120.plot_y0 == 6 && g120.plot_h == 51);
+  assert(g120.dexcom_frame.origin.y + g120.dexcom_frame.size.h <= 120);
+
+  /* gabbro Quick View: extreme < 112px clamps safely inside unobstructed_h */
+  CompactLayout g90 = layout_compute_compact_gabbro(90);
+  assert(g90.dexcom_frame.origin.y == 55 && g90.dexcom_frame.size.h == 35);
+  assert(g90.plot_y0 + g90.plot_h <= g90.dexcom_frame.size.h);
+
+  /* emery Quick View: standard 169px */
+  CompactLayout e169 = layout_compute_compact_emery(169);
+  assert(e169.top_fade.origin.y == 5 && e169.top_fade.size.h == 15);
+  assert(e169.time_frame.origin.y == 20 && e169.time_frame.size.h == 42);
+  assert(e169.bot_fade.origin.y == 62 && e169.bot_fade.size.h == 15);
+  assert(e169.dexcom_frame.origin.y == 81 && e169.dexcom_frame.size.h == 84);
+  assert(e169.dexcom_frame.origin.y >= e169.bot_fade.origin.y + e169.bot_fade.size.h + 4);
+  assert(e169.dexcom_frame.origin.y + e169.dexcom_frame.size.h <= 165);
+  assert(e169.plot_y0 == 6 && e169.plot_h == 70);
+  assert(e169.dexcom_frame.origin.y + e169.dexcom_frame.size.h <= 169);
+
+  /* emery Quick View: 164px & 165px use squeeze branch and stay inside unobstructed_h */
+  CompactLayout e165 = layout_compute_compact_emery(165);
+  assert(e165.dexcom_frame.origin.y + e165.dexcom_frame.size.h <= 165);
+  CompactLayout e164 = layout_compute_compact_emery(164);
+  assert(e164.dexcom_frame.origin.y + e164.dexcom_frame.size.h <= 164);
+
+  /* emery Quick View: XL 158px */
+  CompactLayout e158 = layout_compute_compact_emery(158);
+  assert(e158.top_fade.origin.y == 2 && e158.top_fade.size.h == 14);
+  assert(e158.time_frame.origin.y == 16 && e158.time_frame.size.h == 42);
+  assert(e158.bot_fade.origin.y == 58 && e158.bot_fade.size.h == 14);
+  assert(e158.dexcom_frame.origin.y == 72 && e158.dexcom_frame.size.h == 84);
+  assert(e158.plot_y0 == 6 && e158.plot_h == 70);
+  assert(e158.dexcom_frame.origin.y + e158.dexcom_frame.size.h <= 158);
+
+  /* emery Quick View: 130px overshoot */
+  CompactLayout e130 = layout_compute_compact_emery(130);
+  assert(e130.top_fade.size.h == 0 && e130.bot_fade.size.h == 0);
+  assert(e130.time_frame.origin.y == 0 && e130.time_frame.size.h == 42);
+  assert(e130.dexcom_frame.origin.y == 42 && e130.dexcom_frame.size.h == 88);
+  assert(e130.plot_y0 == 4 && e130.plot_h == 74);
+  assert(e130.dexcom_frame.origin.y + e130.dexcom_frame.size.h <= 130);
+
+  /* emery Quick View: extreme < 90px clamps safely inside unobstructed_h */
+  CompactLayout e70 = layout_compute_compact_emery(70);
+  assert(e70.dexcom_frame.origin.y == 42 && e70.dexcom_frame.size.h == 28);
+  assert(e70.plot_y0 + e70.plot_h <= e70.dexcom_frame.size.h);
+}
+
 int main(void) {
   test_thresholds_validation_and_sanitize();
   test_map_y();
@@ -1019,6 +1119,7 @@ int main(void) {
   test_multi_point_delta_history();
   test_dynamic_effective_plot_max();
   test_glucose_units();
+  test_layout_and_quick_view();
   printf("All host C unit tests passed!\n");
   return 0;
 }

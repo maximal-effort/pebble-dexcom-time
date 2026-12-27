@@ -24,15 +24,6 @@ typedef struct {
   GColor curve_ink;
 } WatchTheme;
 
-// Single-source strictly non-overlapping 260x260 gabbro layer frames
-#define LAYOUT_DATE_FRAME            GRect(34, 20, 92, 39)
-#define LAYOUT_WEATHER_FRAME         GRect(126, 20, 106, 39)
-#define LAYOUT_STRIPE_TOP_FRAME      GRect(0, 59, 260, 17)
-#define LAYOUT_TIME_FRAME            GRect(0, 76, 260, 41)
-#define LAYOUT_STRIPE_BOT_FRAME      GRect(0, 117, 260, 17)
-#define LAYOUT_DEXCOM_FRAME          GRect(0, 134, 260, 96)
-#define LAYOUT_BATTERY_FRAME         GRect(60, 234, 140, 24)
-
 // Persistent storage keys
 #define PERSIST_KEY_CGM_THRESHOLDS   1
 #define PERSIST_KEY_DEXCOM_CACHE     2

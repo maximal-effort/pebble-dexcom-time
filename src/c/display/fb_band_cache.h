@@ -14,10 +14,12 @@ typedef struct {
   uint8_t cached_bg_argb;
   bool cached_is_dark;
   bool valid;
+  bool bypass;
 } FbBandCache;
 
 void fb_band_cache_init(FbBandCache *c, int16_t y0, int16_t height);
 void fb_band_cache_invalidate(FbBandCache *c);
+void fb_band_cache_set_bypass(FbBandCache *c, bool bypass);
 void fb_band_cache_deinit(FbBandCache *c);
 
 bool fb_band_cache_blit(FbBandCache *c, GContext *ctx, GColor bg, bool is_dark);

@@ -18,6 +18,16 @@ void fb_band_cache_invalidate(FbBandCache *c) {
   c->valid = false;
 }
 
+void fb_band_cache_set_bypass(FbBandCache *c, bool bypass) {
+  if (!c || c->bypass == bypass) {
+    return;
+  }
+  if (c->bypass && !bypass) {
+    c->valid = false;
+  }
+  c->bypass = bypass;
+}
+
 void fb_band_cache_deinit(FbBandCache *c) {
   if (!c) {
     return;
@@ -30,7 +40,7 @@ void fb_band_cache_deinit(FbBandCache *c) {
 }
 
 bool fb_band_cache_blit(FbBandCache *c, GContext *ctx, GColor bg, bool is_dark) {
-  if (!c || !c->valid || !c->pixels || !c->row_offsets || !c->row_min_x || !c->row_max_x) {
+  if (!c || c->bypass || !c->valid || !c->pixels || !c->row_offsets || !c->row_min_x || !c->row_max_x) {
     return false;
   }
   if (c->cached_bg_argb != bg.argb || c->cached_is_dark != is_dark) {
@@ -72,7 +82,7 @@ bool fb_band_cache_blit(FbBandCache *c, GContext *ctx, GColor bg, bool is_dark) 
 }
 
 void fb_band_cache_capture(FbBandCache *c, GContext *ctx, GColor bg, bool is_dark) {
-  if (!c || c->height <= 0) {
+  if (!c || c->bypass || c->height <= 0) {
     return;
   }
 

@@ -2,6 +2,7 @@
 #include "weather_layer.h"
 #include "weather_icons.h"
 #include "fonts.h"
+#include "layout.h"
 #include "theme.h"
 
 // 3h TTL strictly exceeds 2h low-power overnight/charging cadence + 5m30s coalescing deferral
@@ -9,10 +10,9 @@
 #define WEATHER_PERSIST_CHECKPOINT_S  10800
 #define WEATHER_CACHE_MAGIC           0x57544832u
 
-// Safe bezel-aware horizontal limits inside LAYOUT_WEATHER_FRAME (x=126..231, y=20..58)
-#define WEATHER_ROW1_MAX_X            72   // screen x = 198 (bezel margin >= 6px at y=24)
-#define WEATHER_ROW2_MIN_X            2    // screen x = 128
-#define WEATHER_ROW2_MAX_X            96   // screen x = 222 (bezel edge at y=44 is ~227)
+#define WEATHER_ROW1_MAX_X            LAYOUT_WEATHER_ROW1_MAX_X
+#define WEATHER_ROW2_MIN_X            LAYOUT_WEATHER_ROW2_MIN_X
+#define WEATHER_ROW2_MAX_X            LAYOUT_WEATHER_ROW2_MAX_X
 
 typedef struct {
   uint32_t magic;
@@ -100,30 +100,28 @@ static void weather_recompute_layout(void) {
       s_status_is_error = false;
     }
     int w22 = aa_font_measure_width(f22, s_status_str);
-    s_status_font = (w22 <= 66) ? f22 : f18;
+    s_status_font = (w22 <= LAYOUT_WEATHER_STATUS_W - 12) ? f22 : f18;
     int asc = aa_font_get_ascent(s_status_font);
-    s_status_rect = GRect(0, 18 - asc / 2, 78, asc + 4);
+    s_status_rect = GRect(0, LAYOUT_WEATHER_STATUS_CY - asc / 2, LAYOUT_WEATHER_STATUS_W, asc + 4);
     return;
   }
 
   snprintf(s_cur_buf, sizeof(s_cur_buf), "%d\u00b0", clamp_temp_display(s_temp));
 
-  // Default screen targets inside (126, 20): icon (149, 30) -> (23, 10), temp x=169 -> 43, y=24 -> 4
-  // Gives 5px clearance past partly-cloudy sun ray tip (cx+15) while increasing right bezel margin
-  s_icon_cx = 23;
-  s_icon_cy = 10;
-  int temp_x = 43;
-  int temp_y = 4;
+  s_icon_cx = LAYOUT_WEATHER_ICON_CX;
+  s_icon_cy = LAYOUT_WEATHER_ICON_CY;
+  int temp_x = LAYOUT_WEATHER_TEMP_X;
+  int temp_y = LAYOUT_WEATHER_TEMP_Y;
   s_cur_font = f22;
   int cur_w = aa_font_measure_width(f22, s_cur_buf);
 
   if (temp_x + cur_w > WEATHER_ROW1_MAX_X) {
-    s_icon_cx = 18;
-    temp_x = 37;
+    s_icon_cx = LAYOUT_WEATHER_ICON_FB_CX;
+    temp_x = LAYOUT_WEATHER_TEMP_FB_X;
     if (temp_x + cur_w > WEATHER_ROW1_MAX_X) {
       s_cur_font = f18;
       cur_w = aa_font_measure_width(f18, s_cur_buf);
-      temp_y = 6;
+      temp_y = LAYOUT_WEATHER_TEMP_FB_Y;
     }
   }
   s_cur_rect = GRect(temp_x, temp_y, cur_w + 2, 20);
@@ -153,7 +151,7 @@ static void weather_recompute_layout(void) {
     int right = left + rw;
     if (left < WEATHER_ROW2_MIN_X || right > WEATHER_ROW2_MAX_X) {
       int rw16 = aa_font_measure_width(f16, s_range_buf);
-      if (rw > 72 && rw16 <= (WEATHER_ROW2_MAX_X - WEATHER_ROW2_MIN_X)) {
+      if (rw > LAYOUT_WEATHER_RANGE_STEP_W && rw16 <= (WEATHER_ROW2_MAX_X - WEATHER_ROW2_MIN_X)) {
         s_range_font = f16;
         rw = rw16;
       }
@@ -166,7 +164,7 @@ static void weather_recompute_layout(void) {
   if (rx + box_w > WEATHER_ROW2_MAX_X) rx = WEATHER_ROW2_MAX_X - box_w;
   if (rx < 0) rx = 0;
 
-  s_range_rect = GRect(rx, 24, box_w, 15);
+  s_range_rect = GRect(rx, LAYOUT_WEATHER_RANGE_Y, box_w, 15);
 }
 
 static bool expire_if_stale(time_t now) {
@@ -356,6 +354,12 @@ void weather_layer_check_ttl(time_t now) {
   if (expire_if_stale(now)) {
     weather_recompute_layout();
     weather_layer_mark_dirty();
+  }
+}
+
+void weather_layer_set_hidden(bool hidden) {
+  if (s_weather_layer && layer_get_hidden(s_weather_layer) != hidden) {
+    layer_set_hidden(s_weather_layer, hidden);
   }
 }
 

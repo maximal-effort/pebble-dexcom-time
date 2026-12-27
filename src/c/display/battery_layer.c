@@ -1,6 +1,7 @@
 #include <pebble.h>
 #include "battery_layer.h"
 #include "fonts.h"
+#include "layout.h"
 #include "theme.h"
 
 static Layer *s_battery_layer = NULL;
@@ -87,6 +88,12 @@ void battery_layer_update(BatteryChargeState charge_state) {
   AaFont *f16_med = app_font_rubik_16_med();
   s_text_w = f16_med ? aa_font_measure_width(f16_med, s_battery_buffer) : 0;
   battery_layer_mark_dirty();
+}
+
+void battery_layer_set_hidden(bool hidden) {
+  if (s_battery_layer && layer_get_hidden(s_battery_layer) != hidden) {
+    layer_set_hidden(s_battery_layer, hidden);
+  }
 }
 
 void battery_layer_mark_dirty(void) {

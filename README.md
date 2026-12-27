@@ -1,6 +1,6 @@
 # Dexcom Time
 
-A circular watchface for **Pebble Round 2 (`gabbro`)** showing time, date, local weather, battery, and a real-time blood glucose graph in mg/dL or mmol/L via Pebble plugins. Designed to be used with **[Pebble Dexcom Plugin](https://github.com/maximal-effort/pebble-dexcom-plugin)**.
+A watchface for **Pebble Round 2 (`gabbro`)** and **Pebble Time 2 (`emery`)** showing time, date, local weather, battery, and a real-time blood glucose graph in mg/dL or mmol/L via Pebble plugins. Designed to be used with **[Pebble Dexcom Plugin](https://github.com/maximal-effort/pebble-dexcom-plugin)**.
 
 | In-range flat (Light) | High rising (Dark) | Low falling (Light) |
 | :---: | :---: | :---: |
@@ -22,9 +22,9 @@ A circular watchface for **Pebble Round 2 (`gabbro`)** showing time, date, local
 
 ## Setup (Users)
 
-Requires a **Pebble Round 2 (`gabbro`)** running the **Pebble app 2.0+** (with plugin support).
+Requires a **Pebble Round 2 (`gabbro`)** or **Pebble Time 2 (`emery`)** running the **Pebble app 2.0+** (with plugin support).
 
-1. Install **[Pebble Dexcom Plugin](https://github.com/maximal-effort/pebble-dexcom-plugin)** from the Pebble app store and sign in through its settings (installing the plugin first is smoothest; installing **Dexcom Time** first shows `NO PLUGIN` / `OPEN SETUP` until the plugin is installed).
+1. Install **[Pebble Dexcom Plugin](https://github.com/maximal-effort/pebble-dexcom-plugin)** from the [Pebble app store](https://apps.repebble.com/pebble-dexcom-plugin_397ea2c271564bb8b4f70c01) and sign in through its settings (installing the plugin first is smoothest; installing **Dexcom Time** first shows `NO PLUGIN` / `OPEN SETUP` until the plugin is installed).
 2. Install **Dexcom Time** and grant permission to read glucose when prompted.
 3. Keep Pebble's built-in **Weather** plugin enabled and allow optional Location access for local weather.
 4. Open **Dexcom Time** settings in the Pebble app for customizations.
@@ -43,11 +43,11 @@ flowchart LR
 
 ## Building & Testing
 
-Requires the modern **Pebble SDK (`pebble-tool` + SDK 4.44+ with `gabbro` and `manifestVersion: 2` support)** - legacy Rebble SDK 4.5 will not build this project.
+Requires the modern **Pebble SDK (`pebble-tool` + SDK 4.44+ with `gabbro`, `emery`, and `manifestVersion: 2` support)** - legacy Rebble SDK 4.5 will not build this project.
 
 ```bash
 pebble build
-pebble install --emulator gabbro   # install Pebble Dexcom Plugin (.pbw) too for live data
+pebble install --emulator gabbro   # or --emulator emery; install Pebble Dexcom Plugin (.pbw) too for live data
 ```
 
 Unit tests require **Node.js 20+** and **`gcc`** (zero npm dependencies):
@@ -56,10 +56,11 @@ Unit tests require **Node.js 20+** and **`gcc`** (zero npm dependencies):
 npm test
 ```
 
-The live `gabbro` emulator E2E script requires a built Pebble Dexcom Plugin `.pbw` (defaults to `../pebble-dexcom-plugin/build/pebble-dexcom-plugin.pbw`):
+The live `gabbro` and `emery` emulator E2E scripts require a built Pebble Dexcom Plugin `.pbw` (defaults to `../pebble-dexcom-plugin/build/pebble-dexcom-plugin.pbw`):
 
 ```bash
 DEXCOM_PLUGIN_PBW=/path/to/pebble-dexcom-plugin.pbw tests/e2e/verify_gabbro.sh /tmp/gabbro_e2e
+DEXCOM_PLUGIN_PBW=/path/to/pebble-dexcom-plugin.pbw tests/e2e/verify_emery.sh /tmp/emery_e2e
 ```
 
 PRs welcome.

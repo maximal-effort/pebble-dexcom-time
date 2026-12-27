@@ -15,6 +15,7 @@ void weather_layer_update(int temp, int icon_code, int is_day, int max_temp, int
 void weather_layer_set_status(int status);
 void weather_layer_set_bt_connected(bool connected);
 void weather_layer_check_ttl(time_t now);
+void weather_layer_set_hidden(bool hidden);
 void weather_layer_mark_dirty(void);
 int weather_layer_get_last_fetch_time(void);
 int weather_layer_get_status(void);

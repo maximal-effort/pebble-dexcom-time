@@ -7,12 +7,63 @@
 #include "display/battery_layer.h"
 #include "display/weather_layer.h"
 #include "display/dexcom_layer.h"
+#include "display/layout.h"
 #include "display/theme.h"
 
 static Window *s_main_window;
 static bool s_bt_connected = true;
+static int s_last_unobstructed_h = -1;
 static PollScheduler s_scheduler;
 static AppTimer *s_dexcom_poll_timer = NULL;
+
+static void apply_unobstructed_layout(Layer *window_layer) {
+  if (!window_layer) {
+    return;
+  }
+  GRect unobstructed = layer_get_unobstructed_bounds(window_layer);
+  int h = unobstructed.size.h;
+  if (h <= 0 || h == s_last_unobstructed_h) {
+    return;
+  }
+  s_last_unobstructed_h = h;
+
+  if (h < LAYOUT_DISPLAY_H) {
+    CompactLayout c = layout_compute_compact(h);
+    date_layer_set_hidden(true);
+    weather_layer_set_hidden(true);
+    battery_layer_set_hidden(true);
+    time_layer_set_compact_layout(c.top_fade, c.time_frame, c.bot_fade, true);
+    dexcom_layer_set_compact_layout(c.dexcom_frame,
+                                    c.plot_x0_centered, c.plot_w_centered,
+                                    c.plot_x0_outside, c.plot_w_outside,
+                                    c.plot_y0, c.plot_h, true);
+  } else {
+    date_layer_set_hidden(false);
+    weather_layer_set_hidden(false);
+    battery_layer_set_hidden(false);
+    time_layer_set_compact_layout(LAYOUT_STRIPE_TOP_FRAME, LAYOUT_TIME_FRAME,
+                                  LAYOUT_STRIPE_BOT_FRAME, false);
+    dexcom_layer_set_compact_layout(LAYOUT_DEXCOM_FRAME,
+                                    LAYOUT_PLOT_X0_CENTERED, LAYOUT_PLOT_W_CENTERED,
+                                    LAYOUT_PLOT_X0_OUTSIDE, LAYOUT_PLOT_W_OUTSIDE,
+                                    LAYOUT_PLOT_Y0, LAYOUT_PLOT_H, false);
+  }
+}
+
+static void unobstructed_change_cb(AnimationProgress progress, void *context) {
+  (void)progress;
+  (void)context;
+  if (s_main_window) {
+    apply_unobstructed_layout(window_get_root_layer(s_main_window));
+  }
+}
+
+static void unobstructed_did_change_cb(void *context) {
+  (void)context;
+  if (s_main_window) {
+    apply_unobstructed_layout(window_get_root_layer(s_main_window));
+  }
+}
 
 static void cancel_dexcom_safety_timer(void) {
   if (s_dexcom_poll_timer) {
@@ -184,6 +235,9 @@ static void main_window_load(Window *window) {
   time_layer_init(window_layer);
   dexcom_layer_init(window_layer);
   battery_layer_init(window_layer);
+
+  s_last_unobstructed_h = -1;
+  apply_unobstructed_layout(window_layer);
 }
 
 static void main_window_unload(Window *window) {
@@ -232,11 +286,16 @@ static void init(void) {
   weather_layer_set_bt_connected(s_bt_connected);
 
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+  unobstructed_area_service_subscribe((UnobstructedAreaHandlers) {
+    .change = unobstructed_change_cb,
+    .did_change = unobstructed_did_change_cb
+  }, NULL);
   schedule_dexcom_safety_timer();
 }
 
 static void deinit(void) {
   cancel_dexcom_safety_timer();
+  unobstructed_area_service_unsubscribe();
   connection_service_unsubscribe();
   battery_state_service_unsubscribe();
   tick_timer_service_unsubscribe();
