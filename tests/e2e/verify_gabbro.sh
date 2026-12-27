@@ -148,6 +148,19 @@ elif mode == "light_org":
 elif mode == "light_red_oob":
     assert bg_white >= 150 and stripe_red >= 500, f"Expected light red stripe in {path} (r={stripe_red})"
     assert plot_red >= 20, f"Expected off-chart red dots (<60) in {path}, got {plot_red}"
+elif mode == "dark_blue":
+    assert bg_black >= 150 and stripe_blue >= 500, f"Expected dark blue stripe in {path} (bg={bg_black}, b={stripe_blue})"
+elif mode == "light_red":
+    assert bg_white >= 150 and stripe_red >= 500, f"Expected light red stripe in {path} (bg={bg_white}, r={stripe_red})"
+    assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
+elif mode == "light_no_red":
+    assert bg_white >= 150, f"Expected light white bg in {path}, got {bg_white}"
+    assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
+elif mode == "light_top_label":
+    assert bg_white >= 150, f"Expected light white bg in {path}, got {bg_white}"
+    assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
+    top_ink = count_color(28, 134, 50, 146, lambda r, g, b: r <= 120 and g <= 120 and b <= 120)
+    assert top_ink >= 25, f"Expected visible plot_max top-left Y-axis label in {path}, got {top_ink} ink px"
 elif mode == "dark_blue_oob_stale":
     assert bg_black >= 150 and stripe_blue >= 500, f"Expected dark blue stripe in {path} (bg={bg_black}, b={stripe_blue})"
     assert plot_red >= 40, f"Expected off-chart red dots + red stale age in {path}, got {plot_red}"
@@ -213,7 +226,9 @@ if [[ ! -f "$DEXCOM_PLUGIN_PBW" ]]; then
   echo "ERROR: Missing plugin PBW: $DEXCOM_PLUGIN_PBW" >&2
   exit 1
 fi
-pebble build
+if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
+  pebble build
+fi
 pebble kill || true
 sleep 1
 pebble wipe || true
@@ -605,6 +620,202 @@ pebble emu-bt-connection --emulator gabbro --connected yes
 sleep 3
 pebble screenshot --emulator gabbro --no-open "$OUT_DIR/13b_bt_reconnected.png"
 verify_png "$OUT_DIR/13b_bt_reconnected.png" "light_green"
+
+echo "=== 8. Scenarios: mmol/L Dual-Unit Mode ==="
+pebble emu-time-format --emulator gabbro --format 24h
+pebble emu-battery --emulator gabbro --percent 88
+
+# 14: Clean mmol/L defaults (54/72/180/252 -> 14/10/4 Outside-Left), 117 mg/dL -> 6.5 flat
+NOW="$(date +%s)"
+HIST_MMOL_MID=$(encode_history_hex \
+  96 99 102 106 112 118 124 130 \
+  136 142 146 144 138 132 128 124 \
+  121 119 118 117 117 117 117 117)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 \
+  ${KEY_CGM_TARGET_MIN}=72 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_WINDOW_MIN}=120 \
+  ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_WEATHER_TEMP}=11 \
+  ${KEY_WEATHER_ICON}=2 \
+  ${KEY_WEATHER_MAX_TEMP}=14 \
+  ${KEY_WEATHER_MIN_TEMP}=6 \
+  ${KEY_WEATHER_IS_DAY}=1 \
+  ${KEY_WEATHER_STATUS}=0 \
+  ${KEY_DEXCOM_VALUE}=117 \
+  ${KEY_DEXCOM_TREND}=4 \
+  ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) \
+  ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_MID"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14_mmol_light_green_6_5.png"
+verify_png "$OUT_DIR/14_mmol_light_green_6_5.png" "light_green"
+
+# 15: Dark theme high 223 mg/dL -> 12.4 SingleUp (Outside-Left)
+NOW="$(date +%s)"
+HIST_MMOL_HIGH=$(encode_history_hex \
+  126 132 138 146 154 162 170 176 \
+  182 188 192 196 200 204 208 212 \
+  214 216 218 220 221 222 223 223)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=1 \
+  ${KEY_DEXCOM_VALUE}=223 ${KEY_DEXCOM_TREND}=2 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_HIGH"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/15_mmol_dark_high_12_4.png"
+verify_png "$OUT_DIR/15_mmol_dark_high_12_4.png" "dark_blue"
+
+# 16: Light theme low 65 mg/dL -> 3.6 SingleDown (Outside-Left)
+NOW="$(date +%s)"
+HIST_MMOL_LOW=$(encode_history_hex \
+  122 118 114 110 106 102 98 94 \
+  90 86 82 79 76 74 72 70 \
+  69 68 67 66 66 65 65 65)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_DEXCOM_VALUE}=65 ${KEY_DEXCOM_TREND}=6 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_LOW"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/16_mmol_light_low_3_6.png"
+verify_png "$OUT_DIR/16_mmol_light_low_3_6.png" "light_red"
+
+# 17: Dark theme extreme 360 mg/dL -> 20.0 DoubleUp (52/44px + scaled double arrow + red off-chart)
+NOW="$(date +%s)"
+HIST_MMOL_EXT=$(encode_history_hex \
+  160 168 176 186 198 210 222 234 \
+  246 258 268 278 288 298 308 318 \
+  326 334 342 348 352 356 358 360)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=1 \
+  ${KEY_DEXCOM_VALUE}=360 ${KEY_DEXCOM_TREND}=1 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_EXT"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/17_mmol_dark_extreme_20_0.png"
+verify_png "$OUT_DIR/17_mmol_dark_extreme_20_0.png" "dark_blue_oob_stale"
+
+# 18: Light theme LOW sentinel 35 mg/dL -> LOW DoubleDown (44px + red off-chart)
+NOW="$(date +%s)"
+HIST_MMOL_SENT=$(encode_history_hex \
+  100 96 90 84 78 72 68 64 \
+  60 58 55 52 50 48 46 44 \
+  42 40 39 38 37 36 35 35)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_DEXCOM_VALUE}=35 ${KEY_DEXCOM_TREND}=7 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_SENT"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/18_mmol_light_low_sentinel.png"
+verify_png "$OUT_DIR/18_mmol_light_low_sentinel.png" "light_red_oob"
+
+# 19: Light theme NO BT 8M pill with 140 mg/dL -> 7.8 FortyFiveUp (fresh <10m trend + green stripe)
+NOW="$(date +%s)"
+HIST_MMOL_NOBT=$(encode_history_hex \
+  102 104 108 110 112 115 118 120 \
+  122 124 126 128 130 132 133 134 \
+  136 137 138 138 139 139 140 140)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_DEXCOM_VALUE}=140 ${KEY_DEXCOM_TREND}=3 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 480)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_NOBT"
+sleep 1
+pebble emu-bt-connection --emulator gabbro --connected no
+BT_MMOL_OK=0
+for _ in 1 2 3 4 5 6; do
+  sleep 5
+  pebble screenshot --emulator gabbro --no-open "$OUT_DIR/19_mmol_light_nobt_stale.png"
+  if verify_png "$OUT_DIR/19_mmol_light_nobt_stale.png" "light_no_bt" 2>/dev/null; then
+    BT_MMOL_OK=1
+    break
+  fi
+done
+if [[ "$BT_MMOL_OK" -ne 1 ]]; then
+  verify_png "$OUT_DIR/19_mmol_light_nobt_stale.png" "light_no_bt"
+fi
+pebble emu-bt-connection --emulator gabbro --connected yes
+sleep 2
+
+# 20: Dynamic Max ON in mmol/L (peak 206 mg/dL = 11.4 -> clean 12 Y-axis ceiling, zero red dots)
+NOW="$(date +%s)"
+HIST_MMOL_DYN=$(encode_history_hex \
+  112 118 126 136 146 158 170 180 \
+  188 194 198 202 205 206 205 202 \
+  199 196 194 192 190 190 189 189)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=189 ${KEY_DEXCOM_TREND}=5 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_DYN"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/20_mmol_dynamic_max_12.png"
+verify_png "$OUT_DIR/20_mmol_dynamic_max_12.png" "light_no_red"
+
+# 21: Custom fractional bounds 60/80/180/240 (13.3 / 10 / 4.4, Centered-on-Axis + solid bg clearance)
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 \
+  ${KEY_CGM_TARGET_MIN}=80 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_DEXCOM_VALUE}=117 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_MID"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/21_mmol_custom_frac_light.png"
+verify_png "$OUT_DIR/21_mmol_custom_frac_light.png" "light_green"
+
+# 22: Dark theme custom fractional bounds 60/70/180/240 (13.3 / 10 / 3.9), 223 mg/dL -> 12.4 SingleUp
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=1 \
+  ${KEY_CGM_PLOT_MIN}=60 \
+  ${KEY_CGM_TARGET_MIN}=70 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_DEXCOM_VALUE}=223 ${KEY_DEXCOM_TREND}=2 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_HIGH"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/22_mmol_custom_frac_dark_high.png"
+verify_png "$OUT_DIR/22_mmol_custom_frac_dark_high.png" "dark_blue"
+
+# 23: Display-consistent boundary: 181 mg/dL displays 10.0 against target_max 180 (10.0) -> GREEN stripe (not blue)
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_PLOT_MIN}=54 \
+  ${KEY_CGM_TARGET_MIN}=72 \
+  ${KEY_CGM_TARGET_MAX}=180 \
+  ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_DEXCOM_VALUE}=181 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_MID"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/23_mmol_boundary_181_green.png"
+verify_png "$OUT_DIR/23_mmol_boundary_181_green.png" "light_green"
+
+# 24: Regression for target_max=10.1 (182 mg/dL) with dynamic max=12 (216 mg/dL): top "12" label stays visible above "10.1"
+NOW="$(date +%s)"
+HIST_MMOL_10_1=$(encode_history_hex \
+  204 198 186 168 148 128 110 94 \
+  80 72 68 70 78 86 92 94 \
+  96 108 134 166 196 208 190 142)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 \
+  ${KEY_CGM_TARGET_MIN}=72 \
+  ${KEY_CGM_TARGET_MAX}=182 \
+  ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_WINDOW_MIN}=120 \
+  ${KEY_DEXCOM_VALUE}=142 ${KEY_DEXCOM_TREND}=5 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_10_1"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/24_mmol_dynamic_10_1_shows_12.png"
+verify_png "$OUT_DIR/24_mmol_dynamic_10_1_shows_12.png" "light_top_label"
 
 pebble kill || true
 echo "=== All E2E checks & screenshots completed in $OUT_DIR ==="

@@ -122,6 +122,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   Tuple *plot_max_t   = dict_find(iterator, MESSAGE_KEY_CGM_PLOT_MAX);
   Tuple *win_min_t    = dict_find(iterator, MESSAGE_KEY_CGM_PLOT_WINDOW_MIN);
   Tuple *dyn_max_t    = dict_find(iterator, MESSAGE_KEY_CGM_PLOT_DYNAMIC_MAX);
+  Tuple *unit_t       = dict_find(iterator, MESSAGE_KEY_CGM_GLUCOSE_UNIT);
 
   int32_t p_min = 0, t_min = 0, t_max = 0, p_max = 0;
   bool has_thresh = tuple_get_int32(plot_min_t, &p_min) &&
@@ -132,10 +133,13 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   bool has_win = (win_min_t != NULL) && tuple_get_int32(win_min_t, &win_min);
   int32_t dyn_max = 0;
   bool has_dyn = (dyn_max_t != NULL) && tuple_get_int32(dyn_max_t, &dyn_max);
-  if (has_thresh || has_win || has_dyn) {
+  int32_t unit_raw = 0;
+  bool has_unit = (unit_t != NULL) && tuple_get_int32(unit_t, &unit_raw);
+  if (has_thresh || has_win || has_dyn || has_unit) {
     dexcom_layer_apply_config(has_thresh, p_min, t_min, t_max, p_max,
                               has_win, (int)win_min,
-                              has_dyn, dyn_max != 0);
+                              has_dyn, dyn_max != 0,
+                              has_unit, cgm_sanitize_glucose_unit((int)unit_raw));
   }
 
   // 3. Dexcom fields & variable-length full (6..72 bins) or multi-point delta (1..12 bins) history

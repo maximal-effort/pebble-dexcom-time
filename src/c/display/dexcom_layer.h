@@ -22,8 +22,10 @@ bool dexcom_layer_update_data_ex(int value, int trend, int timestamp, const uint
 void dexcom_layer_set_thresholds(int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);
 void dexcom_layer_set_window_min(int window_min);
 void dexcom_layer_set_dynamic_max(bool enabled);
+void dexcom_layer_set_glucose_unit(uint8_t unit);
 void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max,
-                               bool has_win, int window_min, bool has_dyn, bool dynamic_max);
+                               bool has_win, int window_min, bool has_dyn, bool dynamic_max,
+                               bool has_unit, uint8_t glucose_unit);
 void dexcom_layer_set_status(int status);
 void dexcom_layer_set_bt_connected(bool connected);
 void dexcom_layer_update_age(int now);

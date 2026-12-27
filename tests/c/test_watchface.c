@@ -846,6 +846,166 @@ static void test_compute_next_anchor(void) {
   assert(anchor == INT32_MAX - 60);
 }
 
+static void test_glucose_units(void) {
+  /* Exact boundary alignment and non-positive guards */
+  assert(cgm_mgdl_to_mmol10(0) == 0);
+  assert(cgm_mgdl_to_mmol10(-10) == 0);
+  assert(cgm_mmol10_to_mgdl(0) == 0);
+  assert(cgm_mmol10_to_mgdl(-5) == 0);
+  assert(cgm_mgdl_to_mmol10(40) == 22);
+  assert(cgm_mmol10_to_mgdl(22) == 40);
+  assert(cgm_mgdl_to_mmol10(400) == 222);
+  assert(cgm_mmol10_to_mgdl(222) == 400);
+
+  /* Monotonicity across 40..400 mg/dL */
+  int32_t prev_m10 = cgm_mgdl_to_mmol10(40);
+  for (int mg = 41; mg <= 400; mg++) {
+    int32_t cur = cgm_mgdl_to_mmol10(mg);
+    assert(cur >= prev_m10);
+    prev_m10 = cur;
+  }
+
+  /* 0 round-trip failures across all 201 tenths (22..222 -> 2.2..22.2 mmol/L) */
+  for (int m10 = 22; m10 <= 222; m10++) {
+    int32_t mg = cgm_mmol10_to_mgdl(m10);
+    assert(mg >= 40 && mg <= 400);
+    assert(cgm_mgdl_to_mmol10(mg) == m10);
+  }
+
+  /* Unit sanitizer */
+  assert(cgm_sanitize_glucose_unit(0) == CGM_UNIT_MGDL);
+  assert(cgm_sanitize_glucose_unit(1) == CGM_UNIT_MMOL);
+  assert(cgm_sanitize_glucose_unit(2) == CGM_UNIT_MGDL);
+  assert(cgm_sanitize_glucose_unit(-1) == CGM_UNIT_MGDL);
+  assert(cgm_sanitize_glucose_unit(99) == CGM_UNIT_MGDL);
+
+  /* Value formatting in both units + small buffer safety */
+  char buf[16];
+  char tiny[4];
+  cgm_format_dexcom_value_unit(39, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "LOW") == 0);
+  cgm_format_dexcom_value_unit(401, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "HIGH") == 0);
+  cgm_format_dexcom_value_unit(117, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "6.5") == 0);
+  cgm_format_dexcom_value_unit(180, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "10.0") == 0);
+  cgm_format_dexcom_value_unit(400, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "22.2") == 0);
+  cgm_format_dexcom_value_unit(117, CGM_UNIT_MGDL, buf, sizeof(buf));
+  assert(strcmp(buf, "117") == 0);
+  cgm_format_dexcom_value_unit(40, CGM_UNIT_MGDL, buf, sizeof(buf));
+  assert(strcmp(buf, "40") == 0);
+  cgm_format_dexcom_value_unit(400, CGM_UNIT_MMOL, tiny, sizeof(tiny));
+  assert(strcmp(tiny, "22.") == 0);
+  cgm_format_dexcom_value_unit(117, CGM_UNIT_MMOL, NULL, 8);
+  cgm_format_dexcom_value_unit(117, CGM_UNIT_MMOL, buf, 0);
+
+  /* Threshold label formatting (.0 stripped in mmol/L, fractional kept) */
+  cgm_format_threshold_label(54, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "3") == 0);
+  cgm_format_threshold_label(72, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "4") == 0);
+  cgm_format_threshold_label(180, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "10") == 0);
+  cgm_format_threshold_label(252, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "14") == 0);
+  cgm_format_threshold_label(60, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "3.3") == 0);
+  cgm_format_threshold_label(80, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "4.4") == 0);
+  cgm_format_threshold_label(70, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "3.9") == 0);
+  cgm_format_threshold_label(240, CGM_UNIT_MMOL, buf, sizeof(buf));
+  assert(strcmp(buf, "13.3") == 0);
+  cgm_format_threshold_label(180, CGM_UNIT_MGDL, buf, sizeof(buf));
+  assert(strcmp(buf, "180") == 0);
+  cgm_format_threshold_label(180, CGM_UNIT_MMOL, NULL, 8);
+  cgm_format_threshold_label(180, CGM_UNIT_MMOL, buf, 0);
+
+  /* Dynamic effective plot max in mmol/L (1.0 mmol/L steps) + mg/dL parity */
+  uint16_t hist[CGM_MAX_HISTORY_LEN];
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, false, CGM_UNIT_MMOL) == 252);
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 180, 120, 180, true, CGM_UNIT_MMOL) == 180);
+  assert(cgm_compute_effective_plot_max_unit(NULL, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 180);
+  assert(cgm_compute_effective_plot_max_unit(hist, 0, 60, 180, 252, true, CGM_UNIT_MMOL) == 180);
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 180);
+
+  hist[CGM_MAX_HISTORY_LEN - 1] = 181; /* rounds to 10.0 -> stays at 10 (180) */
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 180);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 182; /* rounds to 10.1 -> steps to 11 (198) */
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 198);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 198; /* 11.0 -> stays at 11 (198) */
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 198);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 200; /* 11.1 -> steps to 12 (216) */
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 216);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 253; /* rounds to 14.0, capped at plot_max=252 */
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 252);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 280;
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 252, true, CGM_UNIT_MMOL) == 252);
+
+  /* Fallback floor plot_min + 1.0 mmol/L when target_max <= plot_min */
+  hist[CGM_MAX_HISTORY_LEN - 1] = 140;
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 144, 120, 252, true, CGM_UNIT_MMOL) == 162);
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 144, 120, 155, true, CGM_UNIT_MMOL) == 155);
+
+  /* mg/dL parity through _unit wrapper */
+  hist[CGM_MAX_HISTORY_LEN - 1] = 181;
+  assert(cgm_compute_effective_plot_max_unit(hist, 24, 60, 180, 240, true, CGM_UNIT_MGDL) == 190);
+  assert(cgm_compute_effective_plot_max(hist, 24, 60, 180, 240, true) == 190);
+
+  /* Off-chart boundary checks including sentinel guards before mmol10 rounding */
+  assert(cgm_is_off_chart(39, 40, 400, CGM_UNIT_MGDL) == true);
+  assert(cgm_is_off_chart(39, 40, 400, CGM_UNIT_MMOL) == true);
+  assert(cgm_is_off_chart(401, 40, 400, CGM_UNIT_MGDL) == true);
+  assert(cgm_is_off_chart(401, 40, 400, CGM_UNIT_MMOL) == true);
+  assert(cgm_is_off_chart(40, 40, 400, CGM_UNIT_MMOL) == false);
+  assert(cgm_is_off_chart(400, 40, 400, CGM_UNIT_MMOL) == false);
+  assert(cgm_is_off_chart(181, 60, 180, CGM_UNIT_MMOL) == false);
+  assert(cgm_is_off_chart(181, 60, 180, CGM_UNIT_MGDL) == true);
+  assert(cgm_is_off_chart(182, 60, 180, CGM_UNIT_MMOL) == true);
+  assert(cgm_is_off_chart(253, 72, 252, CGM_UNIT_MMOL) == false);
+  assert(cgm_is_off_chart(253, 72, 252, CGM_UNIT_MGDL) == true);
+
+  /* Clinical state unit matrix (preserves exact trend matrix + sentinel checks before rounding) */
+  assert(cgm_clinical_state_unit(0, 4, 80, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_NONE);
+  assert(cgm_clinical_state_unit(39, 0, 40, 400, CGM_UNIT_MMOL) == CLINICAL_STRIPE_NONE);
+  assert(cgm_clinical_state_unit(401, 0, 40, 400, CGM_UNIT_MMOL) == CLINICAL_STRIPE_NONE);
+
+  /* Sentinel 39 is treated as LOW even when plot/target min is 40 (both round to 2.2) */
+  assert(cgm_clinical_state_unit(39, 4, 40, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_RED);
+  assert(cgm_clinical_state_unit(39, 2, 40, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(39, 4, 40, 180, CGM_UNIT_MGDL) == CLINICAL_STRIPE_RED);
+  assert(cgm_clinical_state_unit(40, 4, 40, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+
+  /* Sentinel 401 is treated as HIGH even when target_max is 400 */
+  assert(cgm_clinical_state_unit(401, 4, 80, 400, CGM_UNIT_MMOL) == CLINICAL_STRIPE_INTENSE_BLUE);
+  assert(cgm_clinical_state_unit(401, 6, 80, 400, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(401, 4, 80, 400, CGM_UNIT_MGDL) == CLINICAL_STRIPE_INTENSE_BLUE);
+
+  /* 181 mg/dL rounds to 10.0 mmol/L -> in range vs target_max=180 in mmol/L, high in mg/dL */
+  assert(cgm_clinical_state_unit(181, 4, 80, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(181, 4, 80, 180, CGM_UNIT_MGDL) == CLINICAL_STRIPE_INTENSE_BLUE);
+  assert(cgm_clinical_state_unit(182, 4, 80, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_INTENSE_BLUE);
+  assert(cgm_clinical_state_unit(182, 6, 80, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+
+  /* In-range trend overrides preserved in mmol/L */
+  assert(cgm_clinical_state_unit(117, 1, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_INTENSE_BLUE);
+  assert(cgm_clinical_state_unit(117, 2, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_LIGHT_BLUE);
+  assert(cgm_clinical_state_unit(117, 3, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(117, 4, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(117, 5, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(117, 6, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_ORANGE);
+  assert(cgm_clinical_state_unit(117, 7, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_RED);
+
+  /* Below-target trend overrides preserved in mmol/L */
+  assert(cgm_clinical_state_unit(65, 3, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_GREEN);
+  assert(cgm_clinical_state_unit(65, 4, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_RED);
+}
+
 int main(void) {
   test_thresholds_validation_and_sanitize();
   test_map_y();
@@ -858,6 +1018,7 @@ int main(void) {
   test_poll_scheduler();
   test_multi_point_delta_history();
   test_dynamic_effective_plot_max();
+  test_glucose_units();
   printf("All host C unit tests passed!\n");
   return 0;
 }

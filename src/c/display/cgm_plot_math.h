@@ -21,6 +21,9 @@
 #define CGM_THRESHOLD_MIN      40
 #define CGM_THRESHOLD_MAX      400
 
+#define CGM_UNIT_MGDL          0u
+#define CGM_UNIT_MMOL          1u
+
 #define CGM_DEFAULT_PLOT_MIN   60
 #define CGM_DEFAULT_TARGET_MIN 80
 #define CGM_DEFAULT_TARGET_MAX 180
@@ -34,12 +37,23 @@ typedef struct {
 } CgmThresholds;
 
 bool cgm_is_valid_bin(uint16_t v);
+int32_t cgm_mgdl_to_mmol10(int32_t mgdl);
+int32_t cgm_mmol10_to_mgdl(int32_t mmol10);
+uint8_t cgm_sanitize_glucose_unit(int unit);
+int32_t cgm_compute_effective_plot_max_unit(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                            int window_bins,
+                                            int32_t plot_min,
+                                            int32_t target_max,
+                                            int32_t plot_max,
+                                            bool dynamic_max,
+                                            uint8_t unit);
 int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
                                        int window_bins,
                                        int32_t plot_min,
                                        int32_t target_max,
                                        int32_t plot_max,
                                        bool dynamic_max);
+bool cgm_is_off_chart(int val, int32_t plot_min, int32_t plot_max, uint8_t unit);
 bool cgm_thresholds_valid(int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);
 void cgm_thresholds_sanitize(CgmThresholds *out, int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);
 int cgm_sanitize_window_min(int window_min);
@@ -57,5 +71,7 @@ void cgm_append_delta_reading(uint16_t history[CGM_MAX_HISTORY_LEN], int prev_an
                               int reading_ts, int value);
 void cgm_apply_delta_history(uint16_t history[CGM_MAX_HISTORY_LEN], int prev_anchor_ts, int new_anchor_ts,
                              int reading_ts, const uint16_t *delta_vals, size_t delta_count);
+void cgm_format_dexcom_value_unit(int value, uint8_t unit, char *out, size_t out_size);
 void cgm_format_dexcom_value(int value, char *out, size_t out_size);
+void cgm_format_threshold_label(int32_t mgdl, uint8_t unit, char *out, size_t out_size);
 void cgm_format_dexcom_age(int timestamp, int now, char *out, size_t out_size);

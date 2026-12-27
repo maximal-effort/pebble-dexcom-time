@@ -1,6 +1,6 @@
 # Dexcom Time
 
-A circular watchface for **Pebble Round 2 (`gabbro`)** showing time, date, local weather, battery, and a real-time blood glucose graph in mg/dL via Pebble plugins. Designed to be used with **[Pebble Dexcom Plugin](https://github.com/maximal-effort/pebble-dexcom-plugin)**.
+A circular watchface for **Pebble Round 2 (`gabbro`)** showing time, date, local weather, battery, and a real-time blood glucose graph in mg/dL or mmol/L via Pebble plugins. Designed to be used with **[Pebble Dexcom Plugin](https://github.com/maximal-effort/pebble-dexcom-plugin)**.
 
 | In-range flat (Light) | High rising (Dark) | Low falling (Light) |
 | :---: | :---: | :---: |
@@ -14,7 +14,7 @@ A circular watchface for **Pebble Round 2 (`gabbro`)** showing time, date, local
   - Orange: falling fast in-range
   - Red: very fast drop or low
   - Disappears when readings go stale or unavailable.
-- **Glucose Watermark & Graph:** Large reading (mg/dL, LOW/HIGH) and trend arrow behind a configurable time window. Configurable target glucose range and graph glucose range, dynamic max Y-axis for easier reading, visual indicators for out-of-bounds glucose readings.
+- **Glucose Watermark & Graph:** Large reading (mg/dL or mmol/L, LOW/HIGH) and trend arrow behind a configurable time window. Configurable glucose unit, target range, and graph range, dynamic max Y-axis for easier reading, visual indicators for out-of-bounds glucose readings.
 - **Freshness & Status:** Visual indicators and status for stale (>5m) or missing readings (e.g., bluetooth disconnected).
 - **Date, Weather & Battery:** Calendar with weekday/date, day/night weather icon with daily low/high in °F or °C, and compact battery gauge with charging indicator.
 - **Themes:** Light, Dark, or scheduled Auto dark hours.

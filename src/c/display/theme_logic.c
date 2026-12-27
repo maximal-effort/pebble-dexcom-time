@@ -1,4 +1,5 @@
 #include "theme_logic.h"
+#include "cgm_plot_math.h"
 
 static int clamp_hour(int hr) {
   if (hr < 0) return 0;
@@ -25,14 +26,30 @@ bool theme_resolve_is_dark(int mode, int dark_start_hr, int dark_end_hr, int loc
   return (h >= start || h < end);
 }
 
-int cgm_clinical_state(int bg_val, int trend, int32_t target_min, int32_t target_max) {
+int cgm_clinical_state_unit(int bg_val, int trend, int32_t target_min, int32_t target_max, uint8_t unit) {
   if (bg_val < 1 || trend < 1 || trend > 7) {
     return CLINICAL_STRIPE_NONE;
   }
-  if (bg_val > target_max) {
+  bool is_high = false;
+  bool is_low = false;
+  if (unit == CGM_UNIT_MMOL) {
+    if (bg_val >= 401) {
+      is_high = true;
+    } else if (bg_val <= 39) {
+      is_low = true;
+    } else {
+      int32_t v10 = cgm_mgdl_to_mmol10(bg_val);
+      is_high = (v10 > cgm_mgdl_to_mmol10(target_max));
+      is_low = (v10 < cgm_mgdl_to_mmol10(target_min));
+    }
+  } else {
+    is_high = ((int32_t)bg_val > target_max);
+    is_low = ((int32_t)bg_val < target_min);
+  }
+  if (is_high) {
     return (trend <= 4) ? CLINICAL_STRIPE_INTENSE_BLUE : CLINICAL_STRIPE_GREEN;
   }
-  if (bg_val < target_min) {
+  if (is_low) {
     return (trend >= 4) ? CLINICAL_STRIPE_RED : CLINICAL_STRIPE_GREEN;
   }
   switch (trend) {
@@ -45,4 +62,8 @@ int cgm_clinical_state(int bg_val, int trend, int32_t target_min, int32_t target
     case 7: return CLINICAL_STRIPE_RED;          // DoubleDown
     default: return CLINICAL_STRIPE_NONE;
   }
+}
+
+int cgm_clinical_state(int bg_val, int trend, int32_t target_min, int32_t target_max) {
+  return cgm_clinical_state_unit(bg_val, trend, target_min, target_max, CGM_UNIT_MGDL);
 }

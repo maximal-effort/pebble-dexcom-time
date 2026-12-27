@@ -1186,7 +1186,7 @@ test('index.js: silent ready seeding sends 0 BLE packets when fresh cache matche
     initialStorage: {
       LAST_DEXCOM_TS: String(cachedTs),
       LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0'
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
     }
   });
   t.after(h.cleanup);
@@ -1351,6 +1351,20 @@ test('config.html: strict CSP, pinch-to-zoom viewport, zero forbidden patterns, 
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'config.html must contain an inline <script>');
   assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+  // Dual-unit segmented control & text threshold inputs
+  assert.ok(html.includes('id="glucose-unit-group"'));
+  assert.ok(html.includes('role="radiogroup"'));
+  assert.ok(html.includes('id="unit-mgdl"'));
+  assert.ok(html.includes('id="unit-mmol"'));
+  assert.ok(html.includes('role="radio"'));
+  assert.ok(html.includes('id="sec-target"'));
+  assert.ok(html.includes('id="plot-range-heading"'));
+  assert.equal(/<input[^>]*type\s*=\s*["']number["']/i.test(html), false, 'threshold inputs must use type="text" instead of type="number"');
+  for (const id of ['target-min', 'target-max', 'plot-min', 'plot-max']) {
+    const re = new RegExp(`id="${id}"[^>]*type="text"`);
+    assert.ok(re.test(html), `${id} must be type="text"`);
+  }
 });
 
 test('package.json & repo invariants: v1.0.0 manifestVersion 2, no Internet permission, no credentials, settings_html.js deleted', () => {
@@ -1388,6 +1402,476 @@ test('settings_logic.js: pure formatting and validation helpers', () => {
   assert.equal(settingsLogicMod.validateTargetRange('180', '180').valid, false);
   assert.equal(settingsLogicMod.validatePlotRange('60', '240').valid, true);
   assert.equal(settingsLogicMod.validatePlotRange('39', '240').valid, false);
+});
+
+test('Dual-unit glucose: settings_logic.js conversions, 201-value round-trip, parseMmolTenths, and validators', () => {
+  assert.equal(settingsLogicMod.GLUCOSE_UNIT_MGDL, 'mgdl');
+  assert.equal(settingsLogicMod.GLUCOSE_UNIT_MMOL, 'mmol');
+  assert.equal(settingsLogicMod.MMOL_THRESH_MIN, 2.2);
+  assert.equal(settingsLogicMod.MMOL_THRESH_MAX, 22.2);
+
+  assert.equal(settingsLogicMod.normalizeGlucoseUnit('mmol'), 'mmol');
+  assert.equal(settingsLogicMod.normalizeGlucoseUnit('mgdl'), 'mgdl');
+  assert.equal(settingsLogicMod.normalizeGlucoseUnit('MMOL'), 'mgdl');
+  assert.equal(settingsLogicMod.normalizeGlucoseUnit('mmol/L'), 'mgdl');
+  assert.equal(settingsLogicMod.normalizeGlucoseUnit(null), 'mgdl');
+  assert.equal(settingsLogicMod.normalizeGlucoseUnit(1), 'mgdl');
+
+  // 201-value round-trip (2.2..22.2 -> mg/dL -> mmol/L tenths) with 0 failures
+  for (let m10 = 22; m10 <= 222; m10++) {
+    const mgdl = settingsLogicMod.mmol10ToMgdl(m10);
+    const back = settingsLogicMod.mgdlToMmol10(mgdl);
+    assert.equal(back, m10, `round-trip failed for ${(m10 / 10).toFixed(1)} mmol/L (mg/dL=${mgdl})`);
+  }
+  assert.equal(settingsLogicMod.mmol10ToMgdl(22), 40);
+  assert.equal(settingsLogicMod.mmol10ToMgdl(222), 400);
+  assert.equal(settingsLogicMod.mgdlToMmol10(0), 0);
+  assert.equal(settingsLogicMod.mgdlToMmol10(-10), 0);
+  assert.equal(settingsLogicMod.mgdlToMmol10(NaN), 0);
+  assert.equal(settingsLogicMod.mmol10ToMgdl(0), 0);
+  assert.equal(settingsLogicMod.mmol10ToMgdl(-5), 0);
+
+  assert.equal(settingsLogicMod.formatGlucoseForUnit(180, 'mmol'), '10.0');
+  assert.equal(settingsLogicMod.formatGlucoseForUnit(80, 'mmol'), '4.4');
+  assert.equal(settingsLogicMod.formatGlucoseForUnit(60, 'mmol'), '3.3');
+  assert.equal(settingsLogicMod.formatGlucoseForUnit(240, 'mmol'), '13.3');
+  assert.equal(settingsLogicMod.formatGlucoseForUnit(180, 'mgdl'), '180');
+  assert.equal(settingsLogicMod.formatGlucoseForUnit(80.4, 'mgdl'), '80');
+
+  assert.equal(settingsLogicMod.parseMmolTenths('4'), 40);
+  assert.equal(settingsLogicMod.parseMmolTenths('10'), 100);
+  assert.equal(settingsLogicMod.parseMmolTenths('4.4'), 44);
+  assert.equal(settingsLogicMod.parseMmolTenths('4,4'), 44);
+  assert.equal(settingsLogicMod.parseMmolTenths(' 10.0 '), 100);
+  for (const bad of [null, undefined, '', '   ', '-4.4', '4.45', '4.', '.4', 'abc', '+4.4', '1e2']) {
+    assert.equal(settingsLogicMod.parseMmolTenths(bad), null, `expected null for ${String(bad)}`);
+  }
+
+  // mmol/L target & plot validation
+  const tOk = settingsLogicMod.validateTargetRange('4', '10,0', 'mmol');
+  assert.equal(tOk.valid, true);
+  assert.equal(tOk.min, 72);
+  assert.equal(tOk.max, 180);
+  assert.equal(tOk.displayMin, '4.0');
+  assert.equal(tOk.displayMax, '10.0');
+
+  assert.equal(settingsLogicMod.validateTargetRange('4.45', '10.0', 'mmol').error,
+    'Enter numbers with up to 1 decimal place between 2.2 and 22.2 mmol/L.');
+  assert.equal(settingsLogicMod.validateTargetRange('2.1', '10.0', 'mmol').error,
+    'Target Low must be between 2.2 and 22.2 mmol/L.');
+  assert.equal(settingsLogicMod.validateTargetRange('25.0', '10.0', 'mmol').error,
+    'Target Low must be 2.2 to 22.2 mmol/L (and below Target High).');
+  assert.equal(settingsLogicMod.validateTargetRange('25.0', '10.0', 'mmol').invalidMin, true);
+  assert.equal(settingsLogicMod.validateTargetRange('25.0', '10.0', 'mmol').invalidMax, false);
+  assert.equal(settingsLogicMod.validateTargetRange('4.0', '22.3', 'mmol').error,
+    'Target High must be between 2.2 and 22.2 mmol/L.');
+  assert.equal(settingsLogicMod.validateTargetRange('2.1', '22.3', 'mmol').error,
+    'Values must be between 2.2 and 22.2 mmol/L.');
+  assert.equal(settingsLogicMod.validateTargetRange('10', '10.0', 'mmol').error,
+    'Target Low (10.0) must be less than Target High (10.0).');
+
+  const pOk = settingsLogicMod.validatePlotRange('3.0', '14.0', 'mmol');
+  assert.equal(pOk.valid, true);
+  assert.equal(pOk.min, 54);
+  assert.equal(pOk.max, 252);
+  assert.equal(settingsLogicMod.validatePlotRange('14.0', '10.0', 'mmol').error,
+    'Bottom (14.0) must be less than Top (10.0).');
+  assert.equal(settingsLogicMod.validatePlotRange('60', '240', 'mgdl').valid, true);
+  assert.equal(settingsLogicMod.validatePlotRange('60', '60').error,
+    'Bottom (60) must be less than Top (60).');
+});
+
+test('Dual-unit glucose: index.js allow-list, presets, customized preservation, upgrade detection, and zero fetches', async (t) => {
+  const h = createIndexHarness({
+    initialStorage: {
+      LAST_WEATHER_FETCH_MS: '0',
+      LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
+      LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK)
+    }
+  });
+  t.after(h.cleanup);
+
+  assert.equal(h.exports.DEFAULT_GLUCOSE_UNIT, 'mgdl');
+  assert.deepEqual(h.exports.DEFAULT_MMOL_THRESHOLDS, {
+    plot_min: 54,
+    target_min: 72,
+    target_max: 180,
+    plot_max: 252
+  });
+  assert.equal(h.exports.loadStoredGlucoseUnit(h.storage), 'mgdl');
+  assert.equal(h.exports.glucoseUnitToWire('mgdl'), 0);
+  assert.equal(h.exports.glucoseUnitToWire('mmol'), 1);
+  assert.equal(h.exports.isThresholdsCustomized(h.storage), false);
+
+  const state0 = await h.mock.sendConfigMessage({ type: 'getState' });
+  assert.equal(state0.settings.glucoseUnit, 'mgdl');
+  assert.equal(state0.settings.thresholdsCustomized, false);
+
+  // Invalid values fail closed without mutating stored unit or thresholds
+  for (const badUnit of ['invalid', 'MMOL', 'mmol/L', 'mg/dL', '', 1, true]) {
+    const res = await h.mock.sendConfigMessage({
+      type: 'updateSettings',
+      settings: { CGM_GLUCOSE_UNIT: badUnit }
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.glucoseUnit, 'mgdl');
+    assert.equal(h.storage.getItem('CGM_GLUCOSE_UNIT'), null);
+    assert.deepEqual(res.thresholds, { plot_min: 60, target_min: 80, target_max: 180, plot_max: 240 });
+  }
+
+  // Switching to mmol when uncustomized applies 54/72/180/252, keeps customized=false, 0 Dexcom/weather fetches
+  const subsBefore = h.mock.subscriptions.length;
+  const rMmol = await h.mock.sendConfigMessage({
+    type: 'updateSettings',
+    settings: { CGM_GLUCOSE_UNIT: 'mmol' }
+  });
+  assert.equal(rMmol.ok, true);
+  assert.equal(rMmol.synced, true);
+  assert.equal(rMmol.glucoseUnit, 'mmol');
+  assert.equal(rMmol.thresholdsCustomized, false);
+  assert.deepEqual(rMmol.thresholds, { plot_min: 54, target_min: 72, target_max: 180, plot_max: 252 });
+  assert.equal(h.storage.getItem('CGM_THRESHOLDS_CUSTOMIZED'), 'false');
+  assert.equal(h.mock.subscriptions.length, subsBefore, 'unit change must trigger zero Dexcom/weather subscriptions');
+  const lastMsg1 = h.mock.sentMessages[h.mock.sentMessages.length - 1];
+  assert.equal(lastMsg1.CGM_GLUCOSE_UNIT, 1);
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '54,72,180,252|120|0,20,7|0|1');
+
+  // Switching back to mgdl when still uncustomized restores 60/80/180/240
+  const rMgdl = await h.mock.sendConfigMessage({
+    type: 'updateSettings',
+    settings: { CGM_GLUCOSE_UNIT: 'mgdl' }
+  });
+  assert.equal(rMgdl.glucoseUnit, 'mgdl');
+  assert.equal(rMgdl.thresholdsCustomized, false);
+  assert.deepEqual(rMgdl.thresholds, { plot_min: 60, target_min: 80, target_max: 180, plot_max: 240 });
+  assert.equal(h.mock.sentMessages[h.mock.sentMessages.length - 1].CGM_GLUCOSE_UNIT, 0);
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+
+  // Editing a threshold marks customized=true; subsequent unit toggles preserve exact mg/dL thresholds
+  const rEdit = await h.mock.sendConfigMessage({
+    type: 'updateSettings',
+    settings: { CGM_TARGET_MIN: '70', CGM_TARGET_MAX: '165' }
+  });
+  assert.equal(rEdit.thresholdsCustomized, true);
+  assert.equal(h.storage.getItem('CGM_THRESHOLDS_CUSTOMIZED'), 'true');
+  assert.deepEqual(rEdit.thresholds, { plot_min: 60, target_min: 70, target_max: 165, plot_max: 240 });
+
+  const subsBeforeCustomToggle = h.mock.subscriptions.length;
+  const rToggle1 = await h.mock.sendConfigMessage({
+    type: 'updateSettings',
+    settings: { CGM_GLUCOSE_UNIT: 'mmol' }
+  });
+  assert.equal(rToggle1.thresholdsCustomized, true);
+  assert.deepEqual(rToggle1.thresholds, { plot_min: 60, target_min: 70, target_max: 165, plot_max: 240 });
+  const rToggle2 = await h.mock.sendConfigMessage({
+    type: 'updateSettings',
+    settings: { CGM_GLUCOSE_UNIT: 'mgdl' }
+  });
+  assert.deepEqual(rToggle2.thresholds, { plot_min: 60, target_min: 70, target_max: 165, plot_max: 240 });
+  assert.equal(h.mock.subscriptions.length, subsBeforeCustomToggle);
+
+  // Upgraded user detection: unset flag + non-default threshold -> customized=true; legacy plot_max 300 -> 240 uncustomized
+  const upgradedCustom = createStorage({ CGM_TARGET_MIN: '75' });
+  assert.equal(h.exports.isThresholdsCustomized(upgradedCustom), true);
+  const upgradedLegacy300 = createStorage({ CGM_PLOT_MAX: '300' });
+  assert.equal(h.exports.isThresholdsCustomized(upgradedLegacy300), false);
+  assert.equal(upgradedLegacy300.getItem('CGM_PLOT_MAX'), '240');
+});
+
+test('Dual-unit glucose: config.html DOM behavior (toggles, presets, canonical preservation, pre-blur commit, invalid reset, blur format)', async () => {
+  const vm = require('node:vm');
+  const html = fs.readFileSync(CONFIG_HTML_PATH, 'utf8');
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+
+  function createMockDomHarness(initialStateReply) {
+    const elements = new Map();
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const sentMessages = [];
+    let timers = [];
+    let nextTimerId = 1;
+
+    function makeEl(id, initialValue = '') {
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      const el = {
+        id,
+        value: initialValue,
+        checked: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        focused: false,
+        children,
+        get firstChild() { return children.length ? children[0] : null; },
+        appendChild(child) { children.push(child); return child; },
+        removeChild(child) {
+          const idx = children.indexOf(child);
+          if (idx !== -1) children.splice(idx, 1);
+          return child;
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        addEventListener(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        dispatch(ev, extra = {}) {
+          const fns = listeners.get(ev) || [];
+          const eventObj = { preventDefault() {}, ...extra };
+          for (const fn of fns) fn(eventObj);
+        },
+        focus() { el.focused = true; },
+        blur() { el.dispatch('blur'); }
+      };
+      elements.set(id, el);
+      return el;
+    }
+
+    for (const [id, val] of [
+      ['status-banner', ''], ['status-banner-text', ''], ['sources-list', ''],
+      ['plugins-compat-note', ''], ['unit-mgdl', ''], ['unit-mmol', ''],
+      ['sec-target', 'Target Range (mg/dL)'], ['plot-range-heading', 'Graph Range (mg/dL)'],
+      ['target-min', '80'], ['target-max', '180'], ['target-msg', ''],
+      ['plot-window', '2'], ['plot-window-val', '2 hrs'],
+      ['plot-min', '60'], ['plot-max', '240'], ['plot-msg', ''],
+      ['dynamic-max', ''], ['theme-mode', '0'], ['dark-schedule-wrap', ''],
+      ['dark-start', '20'], ['dark-end', '7'], ['weather-unit', 'auto']
+    ]) {
+      makeEl(id, val);
+    }
+
+    let state = {
+      glucoseUnit: initialStateReply.glucoseUnit || 'mgdl',
+      thresholdsCustomized: Boolean(initialStateReply.thresholdsCustomized),
+      plotMin: initialStateReply.plotMin !== undefined ? initialStateReply.plotMin : 60,
+      targetMin: initialStateReply.targetMin !== undefined ? initialStateReply.targetMin : 80,
+      targetMax: initialStateReply.targetMax !== undefined ? initialStateReply.targetMax : 180,
+      plotMax: initialStateReply.plotMax !== undefined ? initialStateReply.plotMax : 240,
+      plotWindowHr: 2,
+      plotDynamicMax: false,
+      themeMode: 0,
+      themeDarkStart: 20,
+      themeDarkEnd: 7,
+      weatherUnit: 'auto'
+    };
+
+    const pebble = {
+      sendMessage(target, msg) {
+        sentMessages.push(msg);
+        if (msg.type === 'getState') {
+          return Promise.resolve({
+            ok: true,
+            settings: { ...state },
+            dataSources: {
+              pluginsSupported: true,
+              dexcomPluginInstalled: true,
+              glucoseProviders: [{ name: DEXCOM_PLUGIN_NAME }],
+              weatherProviders: [{ name: 'Weather' }],
+              glucoseProviderName: DEXCOM_PLUGIN_NAME,
+              weatherProviderName: 'Weather',
+              glucoseStatus: 'ok',
+              weatherStatus: 'ok'
+            }
+          });
+        }
+        if (msg.type === 'updateSettings') {
+          const s = msg.settings;
+          const prevUnit = state.glucoseUnit;
+          const unitChanged = s.CGM_GLUCOSE_UNIT && s.CGM_GLUCOSE_UNIT !== prevUnit;
+          const hadThresh = ('CGM_TARGET_MIN' in s) || ('CGM_PLOT_MIN' in s);
+          if ('CGM_TARGET_MIN' in s) {
+            state.targetMin = Number(s.CGM_TARGET_MIN);
+            state.targetMax = Number(s.CGM_TARGET_MAX);
+          }
+          if ('CGM_PLOT_MIN' in s) {
+            state.plotMin = Number(s.CGM_PLOT_MIN);
+            state.plotMax = Number(s.CGM_PLOT_MAX);
+          }
+          if (hadThresh) {
+            state.thresholdsCustomized = true;
+          } else if (unitChanged && !state.thresholdsCustomized) {
+            if (s.CGM_GLUCOSE_UNIT === 'mmol') {
+              state.plotMin = 54; state.targetMin = 72; state.targetMax = 180; state.plotMax = 252;
+            } else {
+              state.plotMin = 60; state.targetMin = 80; state.targetMax = 180; state.plotMax = 240;
+            }
+          }
+          state.glucoseUnit = s.CGM_GLUCOSE_UNIT;
+          return Promise.resolve({
+            ok: true,
+            synced: true,
+            glucoseUnit: state.glucoseUnit,
+            thresholdsCustomized: state.thresholdsCustomized,
+            thresholds: {
+              plot_min: state.plotMin,
+              target_min: state.targetMin,
+              target_max: state.targetMax,
+              plot_max: state.plotMax
+            }
+          });
+        }
+        return Promise.resolve({ ok: false });
+      },
+      addEventListener() {}
+    };
+
+    const sandbox = {
+      document: {
+        hidden: false,
+        getElementById(id) { return elements.get(id) || null; },
+        createElement(tag) { return makeEl(`__tmp_${tag}_${Math.random()}`); },
+        createTextNode(text) { return { textContent: String(text) }; },
+        addEventListener(ev, fn) {
+          if (!docListeners.has(ev)) docListeners.set(ev, []);
+          docListeners.get(ev).push(fn);
+        }
+      },
+      window: null,
+      Pebble: pebble,
+      setTimeout(fn) {
+        const id = nextTimerId++;
+        timers.push({ id, fn });
+        return id;
+      },
+      clearTimeout(id) {
+        timers = timers.filter((t) => t.id !== id);
+      },
+      Promise, Number, String, Boolean, Math, Array, Object, RegExp, Error, isFinite, parseInt
+    };
+    sandbox.window = {
+      Pebble: pebble,
+      addEventListener(ev, fn) {
+        if (!winListeners.has(ev)) winListeners.set(ev, []);
+        winListeners.get(ev).push(fn);
+      }
+    };
+
+    vm.runInNewContext(scriptMatch[1], sandbox);
+    return {
+      el: (id) => elements.get(id),
+      sentMessages,
+      getState: () => ({ ...state }),
+      async flushMicrotasks() {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      },
+      flushTimers() {
+        const copy = timers.slice();
+        timers = [];
+        for (const t of copy) t.fn();
+      }
+    };
+  }
+
+  // 1) Uncustomized defaults switching + headings + inputmode + keyboard toggle
+  {
+    const dom = createMockDomHarness({ glucoseUnit: 'mgdl', thresholdsCustomized: false });
+    await dom.flushMicrotasks();
+    assert.equal(dom.el('target-min').value, '80');
+    assert.equal(dom.el('unit-mgdl').getAttribute('aria-checked'), 'true');
+    assert.equal(dom.el('target-min').getAttribute('inputmode'), 'numeric');
+
+    dom.el('unit-mmol').dispatch('click');
+    await dom.flushMicrotasks();
+    assert.equal(dom.el('sec-target').textContent, 'Target Range (mmol/L)');
+    assert.equal(dom.el('plot-range-heading').textContent, 'Graph Range (mmol/L)');
+    assert.equal(dom.el('target-min').getAttribute('inputmode'), 'decimal');
+    assert.equal(dom.el('unit-mmol').getAttribute('aria-checked'), 'true');
+    assert.equal(dom.el('unit-mgdl').getAttribute('aria-checked'), 'false');
+    assert.equal(dom.el('plot-min').value, '3.0');
+    assert.equal(dom.el('target-min').value, '4.0');
+    assert.equal(dom.el('target-max').value, '10.0');
+    assert.equal(dom.el('plot-max').value, '14.0');
+    const lastUpd = dom.sentMessages[dom.sentMessages.length - 1].settings;
+    assert.equal(lastUpd.CGM_GLUCOSE_UNIT, 'mmol');
+    assert.equal('CGM_TARGET_MIN' in lastUpd, false);
+    assert.equal('CGM_PLOT_MIN' in lastUpd, false);
+
+    // ArrowLeft toggles back to mg/dL and restores 60/80/180/240
+    dom.el('unit-mmol').dispatch('keydown', { key: 'ArrowLeft' });
+    await dom.flushMicrotasks();
+    assert.equal(dom.el('unit-mgdl').focused, true);
+    assert.equal(dom.el('sec-target').textContent, 'Target Range (mg/dL)');
+    assert.equal(dom.el('plot-min').value, '60');
+    assert.equal(dom.el('target-min').value, '80');
+    assert.equal(dom.el('target-max').value, '180');
+    assert.equal(dom.el('plot-max').value, '240');
+  }
+
+  // 2) Customized lossless repeated toggling + single-field mmol/L canonical preservation (13.3 -> 14.0 keeps 3.3 at 60 mg/dL)
+  {
+    const dom = createMockDomHarness({
+      glucoseUnit: 'mgdl',
+      thresholdsCustomized: true,
+      plotMin: 60,
+      targetMin: 70,
+      targetMax: 180,
+      plotMax: 240
+    });
+    await dom.flushMicrotasks();
+    for (let i = 0; i < 3; i++) {
+      dom.el('unit-mmol').dispatch('click');
+      await dom.flushMicrotasks();
+      assert.equal(dom.el('plot-min').value, '3.3');
+      assert.equal(dom.el('plot-max').value, '13.3');
+      dom.el('unit-mgdl').dispatch('click');
+      await dom.flushMicrotasks();
+      assert.equal(dom.el('plot-min').value, '60');
+      assert.equal(dom.el('target-min').value, '70');
+      assert.equal(dom.el('target-max').value, '180');
+      assert.equal(dom.el('plot-max').value, '240');
+    }
+
+    // Switch to mmol, edit ONLY plot max 13.3 -> 14, blur normalizes to 14.0 and keeps plot min at canonical 60 mg/dL
+    dom.el('unit-mmol').dispatch('click');
+    await dom.flushMicrotasks();
+    dom.el('plot-max').value = '14';
+    dom.el('plot-max').dispatch('input');
+    dom.el('plot-max').dispatch('blur');
+    assert.equal(dom.el('plot-max').value, '14.0');
+    dom.flushTimers();
+    await dom.flushMicrotasks();
+    const editPayload = dom.sentMessages[dom.sentMessages.length - 1].settings;
+    assert.equal(editPayload.CGM_PLOT_MIN, '60', 'untouched 3.3 must remain canonical 60 mg/dL');
+    assert.equal(editPayload.CGM_PLOT_MAX, '252');
+
+    // Comma decimal blur normalizes to dot 1 decimal
+    dom.el('target-min').value = '4,4';
+    dom.el('target-min').dispatch('blur');
+    assert.equal(dom.el('target-min').value, '4.4');
+  }
+
+  // 3) Pre-blur edit commit before unit toggle + invalid state reset on unit toggle
+  {
+    const dom = createMockDomHarness({ glucoseUnit: 'mgdl', thresholdsCustomized: false });
+    await dom.flushMicrotasks();
+    dom.el('target-min').value = '85';
+    dom.el('target-min').dispatch('input');
+    // Toggle before blur / debounce expiry
+    dom.el('unit-mmol').dispatch('click');
+    await dom.flushMicrotasks();
+    const commitMsg = dom.sentMessages[dom.sentMessages.length - 1].settings;
+    assert.equal(commitMsg.CGM_GLUCOSE_UNIT, 'mmol');
+    assert.equal(commitMsg.CGM_TARGET_MIN, '85');
+    assert.equal(commitMsg.CGM_TARGET_MAX, '180');
+    assert.equal(dom.el('target-min').value, '4.7');
+    assert.equal(dom.el('target-max').value, '10.0');
+    assert.equal(dom.getState().thresholdsCustomized, true);
+
+    // Invalid input cleared on unit toggle
+    dom.el('target-min').value = 'abc';
+    dom.el('target-min').dispatch('blur');
+    assert.equal(dom.el('target-min').className, 'invalid');
+    assert.ok(dom.el('target-msg').textContent.length > 0);
+    dom.el('unit-mgdl').dispatch('click');
+    await dom.flushMicrotasks();
+    assert.equal(dom.el('target-min').className, '');
+    assert.equal(dom.el('target-msg').textContent, '');
+    assert.equal(dom.el('target-min').value, '85');
+    assert.equal(dom.el('target-max').value, '180');
+  }
 });
 
 test('Audit regressions: PHI clearing, hybrid LOW/HIGH, steady-state core props, delta coalescing, weather sentinels & persisted cooldown', (t) => {
@@ -1661,7 +2145,7 @@ test('Round 3 regressions: weatherUnit clears in-memory cooldown, single NET_ERR
         WEATHER_UNIT: 'f',
         LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
         LAST_WEATHER_FETCH_MS: '0',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
       }
     });
     try {
@@ -1715,7 +2199,7 @@ test('Round 3 regressions: weatherUnit clears in-memory cooldown, single NET_ERR
         LAST_WEATHER_FETCH_MS: '0',
         CGM_TARGET_MIN: '75',
         CGM_TARGET_MAX: '175',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
       }
     });
     try {
@@ -1725,7 +2209,7 @@ test('Round 3 regressions: weatherUnit clears in-memory cooldown, single NET_ERR
       const r1Ts = BASE_NOW_SEC - 20;
       gSub.onData(makeGlucoseEnvelope({ readingTs: r1Ts, value: 120, includeHistory: true }));
       // Reset sync key so sig_A is unsynced on the next unsolicited glucose push
-      h.storage.setItem('LAST_SYNCED_SETTINGS_V2', '60,80,180,240|120|0,20,7|0');
+      h.storage.setItem('LAST_SYNCED_SETTINGS_V2', '60,80,180,240|120|0,20,7|0|0');
 
       // Newer reading triggers unsolicited glucose + unsynced sig_A + piggybacked weather
       h.clock.advanceBy(300 * 1000);

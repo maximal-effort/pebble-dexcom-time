@@ -11,13 +11,13 @@ FONTS_DIR = os.path.join(REPO_ROOT, "resources", "fonts")
 MAGIC = 0x4146  # 'FA' LE
 
 SPECS = [
-    ("rubik_62.aaf",     "Rubik-Bold.ttf",   62, "0123456789? "),
-    ("rubik_44.aaf",     "Rubik-Bold.ttf",   44, "0123456789HIGHLOW? "),
-    ("rubik_52.aaf",     "Rubik-Bold.ttf",   52, "0123456789:"),
+    ("rubik_62.aaf",     "Rubik-Bold.ttf",   62, "0123456789.? "),
+    ("rubik_44.aaf",     "Rubik-Bold.ttf",   44, "0123456789HIGHLOW.? "),
+    ("rubik_52.aaf",     "Rubik-Bold.ttf",   52, "0123456789:.?"),
     ("rubik_22.aaf",     "Rubik-Bold.ttf",   22, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00b0%/-? "),
     ("rubik_18.aaf",     "Rubik-Bold.ttf",   18, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00b0%/- "),
     ("rubik_16.aaf",     "Rubik-Bold.ttf",   16, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\u00b0%/-.+ h"),
-    ("rubik_16_med.aaf", "Rubik-Medium.ttf", 16, "0123456789\u00b0% "),
+    ("rubik_16_med.aaf", "Rubik-Medium.ttf", 16, "0123456789.\u00b0% "),
 ]
 
 OUTLINE_SPECS = [
@@ -94,6 +94,9 @@ def compile_aaf(out_name: str, ttf_name: str, px_size: int, charset: str) -> int
         bx = max(-128, min(127, g.bitmap_left))
         by = max(-128, min(127, g.bitmap_top))
         adv = max(0, min(255, int(round(g.advance.x / 64.0))))
+        if cp == ord(".") and px_size in (62, 52, 44):
+            bx = 1
+            adv = max(0, min(255, w + 2))
         gray_rows = [bm.buffer[r * bm.pitch : r * bm.pitch + w] for r in range(h)]
         rb, data = pack_bitmap_2bit(gray_rows, w, h)
         glyph_items.append((cp, bx, by, w, h, adv, rb, data))

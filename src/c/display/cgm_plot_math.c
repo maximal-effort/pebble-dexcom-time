@@ -7,12 +7,74 @@ bool cgm_is_valid_bin(uint16_t v) {
   return (v != CGM_MISSING_VALUE) && (v != 0) && (v <= 1000);
 }
 
-int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
-                                       int window_bins,
-                                       int32_t plot_min,
-                                       int32_t target_max,
-                                       int32_t plot_max,
-                                       bool dynamic_max) {
+int32_t cgm_mgdl_to_mmol10(int32_t mgdl) {
+  if (mgdl <= 0) {
+    return 0;
+  }
+  return (int32_t)(((int64_t)mgdl * 100000 + 90091) / 180182);
+}
+
+int32_t cgm_mmol10_to_mgdl(int32_t mmol10) {
+  if (mmol10 <= 0) {
+    return 0;
+  }
+  return (int32_t)(((int64_t)mmol10 * 180182 + 50000) / 100000);
+}
+
+uint8_t cgm_sanitize_glucose_unit(int unit) {
+  return (unit == (int)CGM_UNIT_MMOL) ? CGM_UNIT_MMOL : CGM_UNIT_MGDL;
+}
+
+int32_t cgm_compute_effective_plot_max_unit(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                            int window_bins,
+                                            int32_t plot_min,
+                                            int32_t target_max,
+                                            int32_t plot_max,
+                                            bool dynamic_max,
+                                            uint8_t unit) {
+  if (unit == CGM_UNIT_MMOL) {
+    if (!dynamic_max || plot_max <= plot_min) {
+      return plot_max;
+    }
+    int32_t baseline = (target_max > plot_min)
+      ? target_max
+      : cgm_mmol10_to_mgdl(cgm_mgdl_to_mmol10(plot_min) + 10);
+    if (baseline > plot_max) {
+      baseline = plot_max;
+    }
+    if (plot_max <= baseline) {
+      return plot_max;
+    }
+    if (!shifted_history || window_bins < 1) {
+      return baseline;
+    }
+    int wb = window_bins;
+    if (wb < 6) wb = 6;
+    if (wb > CGM_MAX_HISTORY_LEN) wb = CGM_MAX_HISTORY_LEN;
+    int start_idx = CGM_MAX_HISTORY_LEN - wb;
+    int32_t peak = 0;
+    for (int i = 0; i < wb; i++) {
+      uint16_t v = shifted_history[start_idx + i];
+      if (cgm_is_valid_bin(v) && (int32_t)v > peak) {
+        peak = (int32_t)v;
+      }
+    }
+    int32_t baseline_m10 = cgm_mgdl_to_mmol10(baseline);
+    int32_t plot_max_m10 = cgm_mgdl_to_mmol10(plot_max);
+    int32_t peak_m10 = cgm_mgdl_to_mmol10(peak);
+    if (peak == 0 || peak <= baseline || peak_m10 <= baseline_m10) {
+      return baseline;
+    }
+    if (peak >= plot_max || peak_m10 >= plot_max_m10) {
+      return plot_max;
+    }
+    int32_t step_m10 = ((peak_m10 + 9) / 10) * 10;
+    int32_t step_mgdl = cgm_mmol10_to_mgdl(step_m10);
+    if (step_mgdl < baseline) step_mgdl = baseline;
+    if (step_mgdl > plot_max) step_mgdl = plot_max;
+    return step_mgdl;
+  }
+
   int32_t floor_max = target_max;
   if (floor_max <= plot_min) {
     floor_max = plot_min + 10;
@@ -54,6 +116,27 @@ int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HI
     rounded = floor_max;
   }
   return rounded;
+}
+
+int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                       int window_bins,
+                                       int32_t plot_min,
+                                       int32_t target_max,
+                                       int32_t plot_max,
+                                       bool dynamic_max) {
+  return cgm_compute_effective_plot_max_unit(shifted_history, window_bins, plot_min, target_max, plot_max, dynamic_max,
+                                             CGM_UNIT_MGDL);
+}
+
+bool cgm_is_off_chart(int val, int32_t plot_min, int32_t plot_max, uint8_t unit) {
+  if (val <= 39 || val >= 401) {
+    return true;
+  }
+  if (unit == CGM_UNIT_MMOL) {
+    int32_t v10 = cgm_mgdl_to_mmol10(val);
+    return (v10 < cgm_mgdl_to_mmol10(plot_min)) || (v10 > cgm_mgdl_to_mmol10(plot_max));
+  }
+  return ((int32_t)val < plot_min) || ((int32_t)val > plot_max);
 }
 
 bool cgm_thresholds_valid(int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max) {
@@ -341,7 +424,7 @@ void cgm_apply_delta_history(uint16_t history[CGM_MAX_HISTORY_LEN], int prev_anc
   }
 }
 
-void cgm_format_dexcom_value(int value, char *out, size_t out_size) {
+void cgm_format_dexcom_value_unit(int value, uint8_t unit, char *out, size_t out_size) {
   if (!out || out_size == 0) {
     return;
   }
@@ -349,8 +432,31 @@ void cgm_format_dexcom_value(int value, char *out, size_t out_size) {
     snprintf(out, out_size, "LOW");
   } else if (value >= 401) {
     snprintf(out, out_size, "HIGH");
+  } else if (unit == CGM_UNIT_MMOL) {
+    int32_t m10 = cgm_mgdl_to_mmol10(value);
+    snprintf(out, out_size, "%d.%d", (int)(m10 / 10), (int)(m10 % 10));
   } else {
     snprintf(out, out_size, "%d", value);
+  }
+}
+
+void cgm_format_dexcom_value(int value, char *out, size_t out_size) {
+  cgm_format_dexcom_value_unit(value, CGM_UNIT_MGDL, out, out_size);
+}
+
+void cgm_format_threshold_label(int32_t mgdl, uint8_t unit, char *out, size_t out_size) {
+  if (!out || out_size == 0) {
+    return;
+  }
+  if (unit == CGM_UNIT_MMOL) {
+    int32_t m10 = cgm_mgdl_to_mmol10(mgdl);
+    if (m10 % 10 == 0) {
+      snprintf(out, out_size, "%d", (int)(m10 / 10));
+    } else {
+      snprintf(out, out_size, "%d.%d", (int)(m10 / 10), (int)(m10 % 10));
+    }
+  } else {
+    snprintf(out, out_size, "%d", (int)mgdl);
   }
 }
 

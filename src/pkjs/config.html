@@ -53,11 +53,16 @@ html, body {
   font-weight: 700;
   letter-spacing: -0.02em;
 }
-.status-banner {
+.status-bar {
   position: sticky;
   top: 0;
   z-index: 10;
-  margin: 0 0 12px;
+  background: var(--bg);
+  margin: 0 -14px 4px;
+  padding: 8px 14px;
+}
+.status-banner {
+  margin: 0;
   padding: 10px 12px;
   border-radius: 10px;
   background: #252528;
@@ -202,6 +207,7 @@ html, body {
 .grid-2 .field {
   margin-bottom: 0;
 }
+input[type="text"],
 input[type="number"],
 select {
   width: 100%;
@@ -218,7 +224,8 @@ select {
 }
 .field input.invalid {
   border-color: var(--err);
-  background: #2f1f1f;
+  border-width: 1.5px;
+  background: #3a1f1f;
 }
 select {
   padding-right: 32px;
@@ -322,6 +329,38 @@ input[type="range"] {
 .switch input:checked + .switch-track { background: var(--accent); }
 .switch input:checked + .switch-track:before { transform: translateX(20px); }
 .switch input:focus-visible + .switch-track { outline: 2px solid #ff8c66; outline-offset: 2px; }
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--input-bg);
+  border: 1px solid var(--card-border);
+}
+.seg-btn {
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.seg-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+.seg-btn:focus-visible {
+  outline: 2px solid #ff8c66;
+  outline-offset: 2px;
+}
+.seg-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .divider {
   border-top: 1px solid var(--card-border);
   margin-top: 14px;
@@ -356,9 +395,11 @@ input[type="range"] {
     <h1 class="title">Dexcom Time</h1>
   </header>
 
-  <div id="status-banner" class="status-banner" role="status" aria-live="polite">
-    <span class="status-dot" aria-hidden="true"></span>
-    <span id="status-banner-text">Loading settings...</span>
+  <div class="status-bar">
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="status-banner-text">Loading settings...</span>
+    </div>
   </div>
 
   <section class="card" aria-labelledby="sec-sources">
@@ -367,17 +408,25 @@ input[type="range"] {
     <p id="plugins-compat-note" class="compat-note hide">Update the Pebble phone app to 2.0 or newer.</p>
   </section>
 
+  <section class="card" aria-labelledby="sec-unit">
+    <h2 id="sec-unit">Glucose Unit</h2>
+    <div id="glucose-unit-group" class="segmented" role="radiogroup" aria-labelledby="sec-unit">
+      <button id="unit-mgdl" type="button" class="seg-btn active" role="radio" aria-checked="true" data-unit="mgdl">mg/dL</button>
+      <button id="unit-mmol" type="button" class="seg-btn" role="radio" aria-checked="false" data-unit="mmol">mmol/L</button>
+    </div>
+  </section>
+
   <section class="card" aria-labelledby="sec-target">
     <h2 id="sec-target">Target Range (mg/dL)</h2>
     <p class="hint tight">Sets reading colors only (no alerts).</p>
     <div class="grid-2">
       <div class="field">
         <label for="target-min">Target Low</label>
-        <input id="target-min" type="number" inputmode="numeric" min="40" max="400" step="1" value="80">
+        <input id="target-min" type="text" inputmode="numeric" autocomplete="off" autocorrect="off" spellcheck="false" value="80">
       </div>
       <div class="field">
         <label for="target-max">Target High</label>
-        <input id="target-max" type="number" inputmode="numeric" min="40" max="400" step="1" value="180">
+        <input id="target-max" type="text" inputmode="numeric" autocomplete="off" autocorrect="off" spellcheck="false" value="180">
       </div>
     </div>
     <div id="target-msg" class="inline-msg hide" role="alert" aria-live="polite"></div>
@@ -395,15 +444,15 @@ input[type="range"] {
     </div>
 
     <div class="divider">
-      <div class="subhead">Graph Range (mg/dL)</div>
+      <div id="plot-range-heading" class="subhead">Graph Range (mg/dL)</div>
       <div class="grid-2">
         <div class="field">
           <label for="plot-min">Min</label>
-          <input id="plot-min" type="number" inputmode="numeric" min="40" max="400" step="1" value="60">
+          <input id="plot-min" type="text" inputmode="numeric" autocomplete="off" autocorrect="off" spellcheck="false" value="60">
         </div>
         <div class="field">
           <label for="plot-max">Max</label>
-          <input id="plot-max" type="number" inputmode="numeric" min="40" max="400" step="1" value="240">
+          <input id="plot-max" type="text" inputmode="numeric" autocomplete="off" autocorrect="off" spellcheck="false" value="240">
         </div>
       </div>
       <div id="plot-msg" class="inline-msg hide" role="alert" aria-live="polite"></div>
@@ -488,7 +537,107 @@ input[type="range"] {
     return n.toFixed(1) + " hrs";
   }
 
-  function validateTargetRange(rawMin, rawMax) {
+  function normalizeGlucoseUnit(raw) {
+    return raw === "mmol" ? "mmol" : "mgdl";
+  }
+
+  function mgdlToMmol10(mgdl) {
+    var n = Number(mgdl);
+    if (!isFinite(n) || n <= 0) {
+      return 0;
+    }
+    return Math.floor((Math.round(n) * 100000 + 90091) / 180182);
+  }
+
+  function mmol10ToMgdl(mmol10) {
+    var n = Number(mmol10);
+    if (!isFinite(n) || n <= 0) {
+      return 0;
+    }
+    return Math.floor((Math.round(n) * 180182 + 50000) / 100000);
+  }
+
+  function formatGlucoseForUnit(mgdl, unit) {
+    if (unit === "mmol") {
+      var m10 = mgdlToMmol10(mgdl);
+      return (m10 / 10).toFixed(1);
+    }
+    return String(Math.round(Number(mgdl)));
+  }
+
+  function parseMmolTenths(raw) {
+    if (raw === null || raw === undefined) {
+      return null;
+    }
+    var s = String(raw).replace(/^\s+|\s+$/g, "");
+    if (!/^\d+(?:[.,]\d)?$/.test(s)) {
+      return null;
+    }
+    var parts = s.split(/[.,]/);
+    var tenths = parseInt(parts[0], 10) * 10 + (parts.length > 1 ? parseInt(parts[1], 10) : 0);
+    return isFinite(tenths) ? tenths : null;
+  }
+
+  function validateTargetRange(rawMin, rawMax, unit) {
+    var isMmol = (unit === "mmol");
+
+    if (isMmol) {
+      var minT = parseMmolTenths(rawMin);
+      var maxT = parseMmolTenths(rawMax);
+      if (minT === null || maxT === null) {
+        return {
+          valid: false,
+          min: null,
+          max: null,
+          invalidMin: minT === null,
+          invalidMax: maxT === null,
+          error: "Enter numbers with up to 1 decimal place between 2.2 and 22.2 mmol/L."
+        };
+      }
+      var minOut = (minT < 22 || minT > 222);
+      var maxOut = (maxT < 22 || maxT > 222);
+      if (minOut || maxOut) {
+        var tErr;
+        if (minOut && maxOut) {
+          tErr = "Values must be between 2.2 and 22.2 mmol/L.";
+        } else if (minOut) {
+          tErr = (minT >= maxT)
+            ? "Target Low must be 2.2 to 22.2 mmol/L (and below Target High)."
+            : "Target Low must be between 2.2 and 22.2 mmol/L.";
+        } else {
+          tErr = (minT >= maxT)
+            ? "Target High must be 2.2 to 22.2 mmol/L (and above Target Low)."
+            : "Target High must be between 2.2 and 22.2 mmol/L.";
+        }
+        return {
+          valid: false,
+          min: null,
+          max: null,
+          invalidMin: minOut,
+          invalidMax: maxOut,
+          error: tErr
+        };
+      }
+      if (minT >= maxT) {
+        return {
+          valid: false,
+          min: null,
+          max: null,
+          invalidMin: true,
+          invalidMax: true,
+          error: "Target Low (" + (minT / 10).toFixed(1) + ") must be less than Target High (" + (maxT / 10).toFixed(1) + ")."
+        };
+      }
+      return {
+        valid: true,
+        min: mmol10ToMgdl(minT),
+        max: mmol10ToMgdl(maxT),
+        displayMin: (minT / 10).toFixed(1),
+        displayMax: (maxT / 10).toFixed(1),
+        error: ""
+      };
+    }
+
     var minLimit = 40;
     var maxLimit = 400;
 
@@ -511,14 +660,20 @@ input[type="range"] {
         valid: false,
         min: null,
         max: null,
+        invalidMin: tMin === null,
+        invalidMax: tMax === null,
         error: "Enter whole numbers between 40 and 400 mg/dL."
       };
     }
-    if (tMin < minLimit || tMin > maxLimit || tMax < minLimit || tMax > maxLimit) {
+    var tMinOut = (tMin < minLimit || tMin > maxLimit);
+    var tMaxOut = (tMax < minLimit || tMax > maxLimit);
+    if (tMinOut || tMaxOut) {
       return {
         valid: false,
         min: null,
         max: null,
+        invalidMin: tMinOut,
+        invalidMax: tMaxOut,
         error: "Values must be between 40 and 400 mg/dL."
       };
     }
@@ -527,13 +682,74 @@ input[type="range"] {
         valid: false,
         min: null,
         max: null,
+        invalidMin: true,
+        invalidMax: true,
         error: "Target Low (" + tMin + ") must be less than Target High (" + tMax + ")."
       };
     }
     return { valid: true, min: tMin, max: tMax, error: "" };
   }
 
-  function validatePlotRange(rawMin, rawMax) {
+  function validatePlotRange(rawMin, rawMax, unit) {
+    var isMmol = (unit === "mmol");
+
+    if (isMmol) {
+      var minT = parseMmolTenths(rawMin);
+      var maxT = parseMmolTenths(rawMax);
+      if (minT === null || maxT === null) {
+        return {
+          valid: false,
+          min: null,
+          max: null,
+          invalidMin: minT === null,
+          invalidMax: maxT === null,
+          error: "Enter numbers with up to 1 decimal place between 2.2 and 22.2 mmol/L."
+        };
+      }
+      var pMinOut = (minT < 22 || minT > 222);
+      var pMaxOut = (maxT < 22 || maxT > 222);
+      if (pMinOut || pMaxOut) {
+        var pErr;
+        if (pMinOut && pMaxOut) {
+          pErr = "Values must be between 2.2 and 22.2 mmol/L.";
+        } else if (pMinOut) {
+          pErr = (minT >= maxT)
+            ? "Min must be 2.2 to 22.2 mmol/L (and below Max)."
+            : "Min must be between 2.2 and 22.2 mmol/L.";
+        } else {
+          pErr = (minT >= maxT)
+            ? "Max must be 2.2 to 22.2 mmol/L (and above Min)."
+            : "Max must be between 2.2 and 22.2 mmol/L.";
+        }
+        return {
+          valid: false,
+          min: null,
+          max: null,
+          invalidMin: pMinOut,
+          invalidMax: pMaxOut,
+          error: pErr
+        };
+      }
+      if (minT >= maxT) {
+        return {
+          valid: false,
+          min: null,
+          max: null,
+          invalidMin: true,
+          invalidMax: true,
+          error: "Min (" + (minT / 10).toFixed(1) + ") must be less than Max (" + (maxT / 10).toFixed(1) + ")."
+        };
+      }
+      return {
+        valid: true,
+        min: mmol10ToMgdl(minT),
+        max: mmol10ToMgdl(maxT),
+        displayMin: (minT / 10).toFixed(1),
+        displayMax: (maxT / 10).toFixed(1),
+        error: ""
+      };
+    }
+
     var minLimit = 40;
     var maxLimit = 400;
 
@@ -556,14 +772,20 @@ input[type="range"] {
         valid: false,
         min: null,
         max: null,
+        invalidMin: pMin === null,
+        invalidMax: pMax === null,
         error: "Enter whole numbers between 40 and 400 mg/dL."
       };
     }
-    if (pMin < minLimit || pMin > maxLimit || pMax < minLimit || pMax > maxLimit) {
+    var pMinOutMg = (pMin < minLimit || pMin > maxLimit);
+    var pMaxOutMg = (pMax < minLimit || pMax > maxLimit);
+    if (pMinOutMg || pMaxOutMg) {
       return {
         valid: false,
         min: null,
         max: null,
+        invalidMin: pMinOutMg,
+        invalidMax: pMaxOutMg,
         error: "Values must be between 40 and 400 mg/dL."
       };
     }
@@ -572,10 +794,39 @@ input[type="range"] {
         valid: false,
         min: null,
         max: null,
+        invalidMin: true,
+        invalidMax: true,
         error: "Min (" + pMin + ") must be less than Max (" + pMax + ")."
       };
     }
     return { valid: true, min: pMin, max: pMax, error: "" };
+  }
+
+  function resolvePairCanonical(rawMin, rawMax, savedMin, savedMax, unit, validator) {
+    var res = validator(rawMin, rawMax, unit);
+    if (!res.valid || unit !== "mmol") {
+      return res;
+    }
+    var minMgdl = res.min;
+    var maxMgdl = res.max;
+    if (isFinite(Number(savedMin)) && res.displayMin === formatGlucoseForUnit(savedMin, "mmol")) {
+      minMgdl = Math.round(Number(savedMin));
+    }
+    if (isFinite(Number(savedMax)) && res.displayMax === formatGlucoseForUnit(savedMax, "mmol")) {
+      maxMgdl = Math.round(Number(savedMax));
+    }
+    if (minMgdl >= maxMgdl) {
+      minMgdl = res.min;
+      maxMgdl = res.max;
+    }
+    return {
+      valid: true,
+      min: minMgdl,
+      max: maxMgdl,
+      displayMin: res.displayMin,
+      displayMax: res.displayMax,
+      error: ""
+    };
   }
 
   function normalizeWeatherUnit(raw) {
@@ -628,6 +879,9 @@ input[type="range"] {
     }
   }
 
+  var DEFAULT_MGDL_THRESHOLDS = { targetMin: 80, targetMax: 180, plotMin: 60, plotMax: 240 };
+  var DEFAULT_MMOL_THRESHOLDS = { targetMin: 72, targetMax: 180, plotMin: 54, plotMax: 252 };
+
   var hasHydrated = false;
   var hydrateInFlight = false;
   var hydrateSeq = 0;
@@ -641,6 +895,9 @@ input[type="range"] {
   var sourcesNeedAction = false;
   var sourcesWarn = false;
   var hasActiveSaveStatus = false;
+  var currentGlucoseUnit = "mgdl";
+  var thresholdsCustomized = false;
+  var savedThresholds = { targetMin: 80, targetMax: 180, plotMin: 60, plotMax: 240 };
   var lastSentTarget = "80,180";
   var lastSentPlot = "60,240";
 
@@ -648,6 +905,10 @@ input[type="range"] {
   var statusBannerText = byId("status-banner-text");
   var sourcesList = byId("sources-list");
   var pluginsCompatNote = byId("plugins-compat-note");
+  var unitMgdlBtn = byId("unit-mgdl");
+  var unitMmolBtn = byId("unit-mmol");
+  var secTargetHeading = byId("sec-target");
+  var plotRangeHeading = byId("plot-range-heading");
   var targetMinEl = byId("target-min");
   var targetMaxEl = byId("target-max");
   var targetMsg = byId("target-msg");
@@ -902,23 +1163,64 @@ input[type="range"] {
     darkScheduleWrap.className = isAuto ? "grid-2 divider" : "grid-2 divider hide";
   }
 
+  function updateGlucoseUnitUi(unit) {
+    var isMmol = (unit === "mmol");
+    var unitLabel = isMmol ? "mmol/L" : "mg/dL";
+    if (unitMgdlBtn) {
+      unitMgdlBtn.className = isMmol ? "seg-btn" : "seg-btn active";
+      unitMgdlBtn.setAttribute("aria-checked", isMmol ? "false" : "true");
+      unitMgdlBtn.setAttribute("tabindex", isMmol ? "-1" : "0");
+    }
+    if (unitMmolBtn) {
+      unitMmolBtn.className = isMmol ? "seg-btn active" : "seg-btn";
+      unitMmolBtn.setAttribute("aria-checked", isMmol ? "true" : "false");
+      unitMmolBtn.setAttribute("tabindex", isMmol ? "0" : "-1");
+    }
+    if (secTargetHeading) {
+      secTargetHeading.textContent = "Target Range (" + unitLabel + ")";
+    }
+    if (plotRangeHeading) {
+      plotRangeHeading.textContent = "Graph Range (" + unitLabel + ")";
+    }
+    var mode = isMmol ? "decimal" : "numeric";
+    var inputs = [targetMinEl, targetMaxEl, plotMinEl, plotMaxEl];
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i] && typeof inputs[i].setAttribute === "function") {
+        inputs[i].setAttribute("inputmode", mode);
+      }
+    }
+  }
+
+  function renderThresholdInputs() {
+    targetMinEl.value = formatGlucoseForUnit(savedThresholds.targetMin, currentGlucoseUnit);
+    targetMaxEl.value = formatGlucoseForUnit(savedThresholds.targetMax, currentGlucoseUnit);
+    plotMinEl.value = formatGlucoseForUnit(savedThresholds.plotMin, currentGlucoseUnit);
+    plotMaxEl.value = formatGlucoseForUnit(savedThresholds.plotMax, currentGlucoseUnit);
+    lastSentTarget = String(savedThresholds.targetMin) + "," + String(savedThresholds.targetMax);
+    lastSentPlot = String(savedThresholds.plotMin) + "," + String(savedThresholds.plotMax);
+  }
+
   function applySettingsToForm(s) {
     if (!s || typeof s !== "object") return;
     var winHr = isFinite(Number(s.plotWindowHr)) ? Number(s.plotWindowHr) : 2;
     windowSlider.value = String(winHr);
     windowVal.textContent = formatWindowHr(winHr);
 
-    var tMin = isFinite(Number(s.targetMin)) ? Number(s.targetMin) : 80;
-    var tMax = isFinite(Number(s.targetMax)) ? Number(s.targetMax) : 180;
-    var pMin = isFinite(Number(s.plotMin)) ? Number(s.plotMin) : 60;
-    var pMax = isFinite(Number(s.plotMax)) ? Number(s.plotMax) : 240;
+    var tMin = isFinite(Number(s.targetMin)) ? Math.round(Number(s.targetMin)) : 80;
+    var tMax = isFinite(Number(s.targetMax)) ? Math.round(Number(s.targetMax)) : 180;
+    var pMin = isFinite(Number(s.plotMin)) ? Math.round(Number(s.plotMin)) : 60;
+    var pMax = isFinite(Number(s.plotMax)) ? Math.round(Number(s.plotMax)) : 240;
 
-    targetMinEl.value = String(tMin);
-    targetMaxEl.value = String(tMax);
-    plotMinEl.value = String(pMin);
-    plotMaxEl.value = String(pMax);
-    lastSentTarget = String(tMin) + "," + String(tMax);
-    lastSentPlot = String(pMin) + "," + String(pMax);
+    currentGlucoseUnit = normalizeGlucoseUnit(s.glucoseUnit);
+    thresholdsCustomized = Boolean(s.thresholdsCustomized);
+    savedThresholds = {
+      targetMin: tMin,
+      targetMax: tMax,
+      plotMin: pMin,
+      plotMax: pMax
+    };
+    updateGlucoseUnitUi(currentGlucoseUnit);
+    renderThresholdInputs();
 
     dynamicMaxEl.checked = Boolean(s.plotDynamicMax);
     themeModeEl.value = String(s.themeMode === 1 || s.themeMode === 2 || s.themeMode === "1" || s.themeMode === "2" ? Number(s.themeMode) : 0);
@@ -943,18 +1245,27 @@ input[type="range"] {
       THEME_DARK_START: Number(darkStartEl.value),
       THEME_DARK_END: Number(darkEndEl.value),
       WEATHER_UNIT: normalizeWeatherUnit(weatherUnitEl.value),
+      CGM_GLUCOSE_UNIT: currentGlucoseUnit,
       CGM_PLOT_WINDOW_HR: Number(windowSlider.value),
       CGM_PLOT_DYNAMIC_MAX: Boolean(dynamicMaxEl.checked)
     };
     if (includeTarget) {
-      var tRes = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+      var tRes = resolvePairCanonical(
+        targetMinEl.value, targetMaxEl.value,
+        savedThresholds.targetMin, savedThresholds.targetMax,
+        currentGlucoseUnit, validateTargetRange
+      );
       if (tRes.valid) {
         payload.CGM_TARGET_MIN = String(tRes.min);
         payload.CGM_TARGET_MAX = String(tRes.max);
       }
     }
     if (includePlot) {
-      var pRes = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+      var pRes = resolvePairCanonical(
+        plotMinEl.value, plotMaxEl.value,
+        savedThresholds.plotMin, savedThresholds.plotMax,
+        currentGlucoseUnit, validatePlotRange
+      );
       if (pRes.valid) {
         payload.CGM_PLOT_MIN = String(pRes.min);
         payload.CGM_PLOT_MAX = String(pRes.max);
@@ -976,10 +1287,22 @@ input[type="range"] {
     var sendTarget = Boolean(mergedTarget && !targetInvalid);
     var sendPlot = Boolean(mergedPlot && !plotInvalid);
     var payload = buildSettingsPayload(sendTarget, sendPlot);
-    var pendingTargetSig = (sendTarget && payload.CGM_TARGET_MIN && payload.CGM_TARGET_MAX)
-      ? (payload.CGM_TARGET_MIN + "," + payload.CGM_TARGET_MAX) : null;
-    var pendingPlotSig = (sendPlot && payload.CGM_PLOT_MIN && payload.CGM_PLOT_MAX)
-      ? (payload.CGM_PLOT_MIN + "," + payload.CGM_PLOT_MAX) : null;
+    var pendingTargetPair = (sendTarget && payload.CGM_TARGET_MIN && payload.CGM_TARGET_MAX)
+      ? { min: Number(payload.CGM_TARGET_MIN), max: Number(payload.CGM_TARGET_MAX) } : null;
+    var pendingPlotPair = (sendPlot && payload.CGM_PLOT_MIN && payload.CGM_PLOT_MAX)
+      ? { min: Number(payload.CGM_PLOT_MIN), max: Number(payload.CGM_PLOT_MAX) } : null;
+    if (pendingTargetPair !== null) {
+      savedThresholds.targetMin = pendingTargetPair.min;
+      savedThresholds.targetMax = pendingTargetPair.max;
+      lastSentTarget = String(pendingTargetPair.min) + "," + String(pendingTargetPair.max);
+      thresholdsCustomized = true;
+    }
+    if (pendingPlotPair !== null) {
+      savedThresholds.plotMin = pendingPlotPair.min;
+      savedThresholds.plotMax = pendingPlotPair.max;
+      lastSentPlot = String(pendingPlotPair.min) + "," + String(pendingPlotPair.max);
+      thresholdsCustomized = true;
+    }
     var seq = ++updateSeq;
     hasActiveSaveStatus = true;
     setStatus("Updating watch\u2026", "");
@@ -990,16 +1313,31 @@ input[type="range"] {
         setStatus(errMsg, "err");
         return;
       }
+      if (typeof reply.thresholdsCustomized === "boolean") {
+        thresholdsCustomized = reply.thresholdsCustomized;
+      }
       if (reply.thresholds && typeof reply.thresholds === "object") {
         if (isFinite(Number(reply.thresholds.target_min)) && isFinite(Number(reply.thresholds.target_max))) {
-          lastSentTarget = String(reply.thresholds.target_min) + "," + String(reply.thresholds.target_max);
+          savedThresholds.targetMin = Math.round(Number(reply.thresholds.target_min));
+          savedThresholds.targetMax = Math.round(Number(reply.thresholds.target_max));
+          lastSentTarget = String(savedThresholds.targetMin) + "," + String(savedThresholds.targetMax);
         }
         if (isFinite(Number(reply.thresholds.plot_min)) && isFinite(Number(reply.thresholds.plot_max))) {
-          lastSentPlot = String(reply.thresholds.plot_min) + "," + String(reply.thresholds.plot_max);
+          savedThresholds.plotMin = Math.round(Number(reply.thresholds.plot_min));
+          savedThresholds.plotMax = Math.round(Number(reply.thresholds.plot_max));
+          lastSentPlot = String(savedThresholds.plotMin) + "," + String(savedThresholds.plotMax);
         }
       } else {
-        if (pendingTargetSig !== null) lastSentTarget = pendingTargetSig;
-        if (pendingPlotSig !== null) lastSentPlot = pendingPlotSig;
+        if (pendingTargetPair !== null) {
+          savedThresholds.targetMin = pendingTargetPair.min;
+          savedThresholds.targetMax = pendingTargetPair.max;
+          lastSentTarget = String(pendingTargetPair.min) + "," + String(pendingTargetPair.max);
+        }
+        if (pendingPlotPair !== null) {
+          savedThresholds.plotMin = pendingPlotPair.min;
+          savedThresholds.plotMax = pendingPlotPair.max;
+          lastSentPlot = String(pendingPlotPair.min) + "," + String(pendingPlotPair.max);
+        }
       }
       if (reply.dataSources) {
         renderDataSources(reply.dataSources);
@@ -1051,7 +1389,11 @@ input[type="range"] {
     if (!hasLiveBridge || !hasHydrated) return;
     var flushTarget = pendingTarget;
     var flushPlot = pendingPlot;
-    var tRes = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+    var tRes = resolvePairCanonical(
+      targetMinEl.value, targetMaxEl.value,
+      savedThresholds.targetMin, savedThresholds.targetMax,
+      currentGlucoseUnit, validateTargetRange
+    );
     if (tRes.valid) {
       var tSig = String(tRes.min) + "," + String(tRes.max);
       if (tSig !== lastSentTarget) {
@@ -1059,7 +1401,11 @@ input[type="range"] {
         flushTarget = true;
       }
     }
-    var pRes = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+    var pRes = resolvePairCanonical(
+      plotMinEl.value, plotMaxEl.value,
+      savedThresholds.plotMin, savedThresholds.plotMax,
+      currentGlucoseUnit, validatePlotRange
+    );
     if (pRes.valid) {
       var pSig = String(pRes.min) + "," + String(pRes.max);
       if (pSig !== lastSentPlot) {
@@ -1072,13 +1418,85 @@ input[type="range"] {
     }
   }
 
+  function handleGlucoseUnitToggle(nextUnit) {
+    var targetUnit = normalizeGlucoseUnit(nextUnit);
+    if (!hasHydrated || targetUnit === currentGlucoseUnit) {
+      return;
+    }
+    var prevUnit = currentGlucoseUnit;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    var commitTarget = false;
+    var commitPlot = false;
+    var tRes = resolvePairCanonical(
+      targetMinEl.value, targetMaxEl.value,
+      savedThresholds.targetMin, savedThresholds.targetMax,
+      prevUnit, validateTargetRange
+    );
+    if (tRes.valid && (tRes.min !== savedThresholds.targetMin || tRes.max !== savedThresholds.targetMax)) {
+      savedThresholds.targetMin = tRes.min;
+      savedThresholds.targetMax = tRes.max;
+      thresholdsCustomized = true;
+      commitTarget = true;
+    }
+    var pRes = resolvePairCanonical(
+      plotMinEl.value, plotMaxEl.value,
+      savedThresholds.plotMin, savedThresholds.plotMax,
+      prevUnit, validatePlotRange
+    );
+    if (pRes.valid && (pRes.min !== savedThresholds.plotMin || pRes.max !== savedThresholds.plotMax)) {
+      savedThresholds.plotMin = pRes.min;
+      savedThresholds.plotMax = pRes.max;
+      thresholdsCustomized = true;
+      commitPlot = true;
+    }
+    pendingTarget = false;
+    pendingPlot = false;
+    targetInvalid = false;
+    plotInvalid = false;
+    setInvalidClass(targetMinEl, false);
+    setInvalidClass(targetMaxEl, false);
+    setInvalidClass(plotMinEl, false);
+    setInvalidClass(plotMaxEl, false);
+    setMsg(targetMsg, "", "");
+    setMsg(plotMsg, "", "");
+
+    if (!thresholdsCustomized && !commitTarget && !commitPlot) {
+      var preset = (targetUnit === "mmol") ? DEFAULT_MMOL_THRESHOLDS : DEFAULT_MGDL_THRESHOLDS;
+      savedThresholds.targetMin = preset.targetMin;
+      savedThresholds.targetMax = preset.targetMax;
+      savedThresholds.plotMin = preset.plotMin;
+      savedThresholds.plotMax = preset.plotMax;
+    }
+
+    currentGlucoseUnit = targetUnit;
+    updateGlucoseUnitUi(currentGlucoseUnit);
+    renderThresholdInputs();
+    userDirty = true;
+    sendLiveSettings(commitTarget, commitPlot);
+  }
+
+  function normalizeInputDisplayOnBlur(el) {
+    if (currentGlucoseUnit !== "mmol" || !el) return;
+    var tenths = parseMmolTenths(el.value);
+    if (tenths !== null && tenths >= 22 && tenths <= 222) {
+      el.value = (tenths / 10).toFixed(1);
+    }
+  }
+
   function handleTargetCheck(triggerSend) {
-    var res = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+    var res = resolvePairCanonical(
+      targetMinEl.value, targetMaxEl.value,
+      savedThresholds.targetMin, savedThresholds.targetMax,
+      currentGlucoseUnit, validateTargetRange
+    );
     if (!res.valid) {
       targetInvalid = true;
       hasActiveSaveStatus = false;
-      setInvalidClass(targetMinEl, true);
-      setInvalidClass(targetMaxEl, true);
+      setInvalidClass(targetMinEl, res.invalidMin !== false);
+      setInvalidClass(targetMaxEl, res.invalidMax !== false);
       setMsg(targetMsg, res.error, "err");
       showInvalidBanner();
       return false;
@@ -1102,12 +1520,16 @@ input[type="range"] {
   }
 
   function handlePlotCheck(triggerSend) {
-    var res = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+    var res = resolvePairCanonical(
+      plotMinEl.value, plotMaxEl.value,
+      savedThresholds.plotMin, savedThresholds.plotMax,
+      currentGlucoseUnit, validatePlotRange
+    );
     if (!res.valid) {
       plotInvalid = true;
       hasActiveSaveStatus = false;
-      setInvalidClass(plotMinEl, true);
-      setInvalidClass(plotMaxEl, true);
+      setInvalidClass(plotMinEl, res.invalidMin !== false);
+      setInvalidClass(plotMaxEl, res.invalidMax !== false);
       setMsg(plotMsg, res.error, "err");
       showInvalidBanner();
       return false;
@@ -1134,7 +1556,11 @@ input[type="range"] {
     el.addEventListener("input", function () {
       if (!hasHydrated) return;
       userDirty = true;
-      var quiet = validateTargetRange(targetMinEl.value, targetMaxEl.value);
+      var quiet = resolvePairCanonical(
+        targetMinEl.value, targetMaxEl.value,
+        savedThresholds.targetMin, savedThresholds.targetMax,
+        currentGlucoseUnit, validateTargetRange
+      );
       if (quiet.valid) {
         if (targetInvalid) {
           targetInvalid = false;
@@ -1168,6 +1594,7 @@ input[type="range"] {
     });
     el.addEventListener("blur", function () {
       if (!hasHydrated) return;
+      normalizeInputDisplayOnBlur(el);
       handleTargetCheck(true);
     });
     el.addEventListener("keydown", function (ev) {
@@ -1182,7 +1609,11 @@ input[type="range"] {
     el.addEventListener("input", function () {
       if (!hasHydrated) return;
       userDirty = true;
-      var quiet = validatePlotRange(plotMinEl.value, plotMaxEl.value);
+      var quiet = resolvePairCanonical(
+        plotMinEl.value, plotMaxEl.value,
+        savedThresholds.plotMin, savedThresholds.plotMax,
+        currentGlucoseUnit, validatePlotRange
+      );
       if (quiet.valid) {
         if (plotInvalid) {
           plotInvalid = false;
@@ -1216,6 +1647,7 @@ input[type="range"] {
     });
     el.addEventListener("blur", function () {
       if (!hasHydrated) return;
+      normalizeInputDisplayOnBlur(el);
       handlePlotCheck(true);
     });
     el.addEventListener("keydown", function (ev) {
@@ -1226,7 +1658,27 @@ input[type="range"] {
     });
   }
 
+  function bindUnitButton(btn, unitVal) {
+    if (!btn) return;
+    btn.addEventListener("click", function () {
+      handleGlucoseUnitToggle(unitVal);
+    });
+    btn.addEventListener("keydown", function (ev) {
+      if (!ev) return;
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+        var next = (unitVal === "mgdl") ? "mmol" : "mgdl";
+        var targetBtn = (next === "mgdl") ? unitMgdlBtn : unitMmolBtn;
+        handleGlucoseUnitToggle(next);
+        if (targetBtn && typeof targetBtn.focus === "function") {
+          targetBtn.focus();
+        }
+      }
+    });
+  }
+
   var formControls = [
+    unitMgdlBtn, unitMmolBtn,
     targetMinEl, targetMaxEl, windowSlider, plotMinEl, plotMaxEl,
     dynamicMaxEl, themeModeEl, darkStartEl, darkEndEl, weatherUnitEl
   ];
@@ -1276,9 +1728,12 @@ input[type="range"] {
   darkStartEl.value = "20";
   darkEndEl.value = "7";
   weatherUnitEl.value = "auto";
+  updateGlucoseUnitUi(currentGlucoseUnit);
   updateThemeScheduleVisibility();
   renderDataSources(null);
 
+  bindUnitButton(unitMgdlBtn, "mgdl");
+  bindUnitButton(unitMmolBtn, "mmol");
   windowSlider.addEventListener("input", function () {
     if (!hasHydrated) return;
     userDirty = true;

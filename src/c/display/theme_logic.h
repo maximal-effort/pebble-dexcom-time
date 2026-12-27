@@ -18,4 +18,5 @@
 #define CLINICAL_STRIPE_RED          4
 
 bool theme_resolve_is_dark(int mode, int dark_start_hr, int dark_end_hr, int local_hour);
+int cgm_clinical_state_unit(int bg_val, int trend, int32_t target_min, int32_t target_max, uint8_t unit);
 int cgm_clinical_state(int bg_val, int trend, int32_t target_min, int32_t target_max);
