@@ -4,16 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-typedef enum {
-  DEXCOM_STATUS_OK = 0,
-  DEXCOM_STATUS_SYNC = 1,
-  DEXCOM_STATUS_SETUP = 2,
-  DEXCOM_STATUS_AUTH_ERR = 3,
-  DEXCOM_STATUS_NET_ERR = 4,
-  DEXCOM_STATUS_NONE = 5,
-  DEXCOM_STATUS_NO_PLUGIN = 6
-} DexcomStatus;
+#include "cgm_plot_math.h"
 
 void dexcom_layer_init(Layer *window_layer);
 void dexcom_layer_deinit(void);

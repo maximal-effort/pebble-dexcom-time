@@ -35,6 +35,7 @@ const {
   DELTA_HISTORY_MAGIC,
   PHASE_ANCHOR_OFFSET_SEC,
   LAG_FALLBACK_OFFSET_SEC,
+  LAG_ABSORB_MAX_AGE_SEC,
   LAG_ABSORB_DELAY_MS,
   parseGlucoseUnit,
   convertGlucoseToMgDl,
@@ -2545,5 +2546,976 @@ test('Audit Round 4 regressions (Items 1, 5, 9, 11, 13): live removal/update ret
       weatherProviderName: 'Open-Meteo Custom'
     });
     assert.equal(disc.activeWeatherProvider, 'Open-Meteo Custom');
+  }
+});
+
+// ============================================================================
+// 6. Glucose Sync Delay Fixes Regression Tests
+// ============================================================================
+
+test('Sync delay fix: SNAPSHOT_TIMEOUT_MS === 15000 allows 12s fetch without premature NET_ERR', (t) => {
+  assert.equal(SNAPSHOT_TIMEOUT_MS, 15000);
+
+  const clock = createVirtualClock(BASE_NOW_MS);
+  const forbidden = createForbiddenApiGuards();
+  clock.install();
+  t.after(() => { forbidden.assertZero(); clock.restore(); forbidden.restore(); });
+
+  const mock = createMockPebble({ forbidden });
+  const adapter = new GlucosePluginAdapter({ pebble: mock.pebble, nowFn: clock.nowMs });
+  t.after(() => adapter.dispose());
+
+  let reply = null;
+  adapter.requestSnapshot(0, (p) => { reply = p; }, true);
+  assert.equal(mock.subscriptions.length, 1);
+
+  clock.advanceBy(12000);
+  assert.equal(reply, null, '12s must not time out with 15s SNAPSHOT_TIMEOUT_MS');
+
+  mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: clock.nowSec() - 10, value: 127 }));
+  assert.ok(reply);
+  assert.equal(reply.DEXCOM_STATUS, DEXCOM_STATUS.OK);
+  assert.equal(reply.DEXCOM_VALUE, 127);
+
+  // Confirm timeout still fires at exactly 15000ms
+  let timeoutReply = null;
+  adapter.requestSnapshot(0, (p) => { timeoutReply = p; }, true);
+  clock.advanceBy(14999);
+  assert.equal(timeoutReply, null);
+  clock.advanceBy(1);
+  assert.deepEqual(timeoutReply, { DEXCOM_STATUS: DEXCOM_STATUS.NET_ERR });
+});
+
+test('Sync delay fix (C1): NET_ERR -> OK recovery bypasses overdue unchanged and _scheduleErrorRetry suppression', (t) => {
+  const clock = createVirtualClock(BASE_NOW_MS);
+  const forbidden = createForbiddenApiGuards();
+  clock.install();
+  t.after(() => { forbidden.assertZero(); clock.restore(); forbidden.restore(); });
+
+  // Path A: Overdue unchanged (>= 315s) after NET_ERR emits OK immediately
+  {
+    const pushed = [];
+    const mock = createMockPebble({ forbidden });
+    const adapter = new GlucosePluginAdapter({
+      pebble: mock.pebble,
+      nowFn: clock.nowMs,
+      onUnsolicitedPayload: (p, meta) => pushed.push({ p, meta })
+    });
+    const staleTs = clock.nowSec() - 400;
+    adapter.attachSilent(staleTs, DEXCOM_STATUS.NET_ERR);
+    assert.equal(adapter.lastSentWatchStatus, DEXCOM_STATUS.NET_ERR);
+    assert.equal(adapter.watchAckedTs, staleTs);
+
+    mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: staleTs, value: 119 }));
+    assert.equal(pushed.length, 1, 'NET_ERR -> OK recovery on overdue unchanged reading must emit');
+    assert.equal(pushed[0].p.DEXCOM_STATUS, DEXCOM_STATUS.OK);
+    assert.equal(pushed[0].p.DEXCOM_VALUE, 119);
+    assert.equal(pushed[0].meta.prevSentStatus, DEXCOM_STATUS.NET_ERR);
+    assert.equal(pushed[0].meta.prevAckedTs, staleTs);
+    adapter.dispose();
+  }
+
+  // Path B: _scheduleErrorRetry passes suppressInitialIfTsLE = 0 when watch is in NET_ERR
+  {
+    const pushed = [];
+    const mock = createMockPebble({ forbidden });
+    const adapter = new GlucosePluginAdapter({
+      pebble: mock.pebble,
+      nowFn: clock.nowMs,
+      onUnsolicitedPayload: (p, meta) => pushed.push({ p, meta })
+    });
+    const t1 = clock.nowSec() - 60;
+    adapter.attachSilent(0);
+    mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: t1, value: 122 }));
+    assert.equal(pushed.length, 1);
+
+    mock.subscriptions[0].onError({ code: 'TIMEOUT' });
+    assert.equal(pushed.length, 2);
+    assert.equal(pushed[1].p.DEXCOM_STATUS, DEXCOM_STATUS.NET_ERR);
+
+    clock.advanceBy(ERROR_RETRY_BASE_MS);
+    assert.equal(mock.subscriptions.length, 2);
+    assert.equal(adapter.suppressInitialIfTsLE, 0, '_scheduleErrorRetry must not suppress OK recovery when watch is NET_ERR');
+
+    mock.subscriptions[1].onData(makeGlucoseEnvelope({ readingTs: t1, value: 122 }));
+    assert.equal(pushed.length, 3, 'NET_ERR -> OK recovery on retry with same readingTs must emit');
+    assert.equal(pushed[2].p.DEXCOM_STATUS, DEXCOM_STATUS.OK);
+    assert.equal(pushed[2].p.DEXCOM_VALUE, 122);
+    assert.equal(pushed[2].meta.prevSentStatus, DEXCOM_STATUS.NET_ERR);
+    adapter.dispose();
+  }
+
+  // Path C: H5 unchanged timestamp stays on core-only sub without unnecessary history upgrade
+  {
+    const pushed = [];
+    const mock = createMockPebble({ forbidden });
+    const adapter = new GlucosePluginAdapter({
+      pebble: mock.pebble,
+      nowFn: clock.nowMs,
+      onUnsolicitedPayload: (p) => pushed.push(p)
+    });
+    const t1 = clock.nowSec() - 320;
+    adapter.attachSilent(t1, DEXCOM_STATUS.NET_ERR);
+    adapter._lastDeliveredHadTrailingNull = false;
+    assert.equal(mock.subscriptions[0].properties.includes('history'), false);
+
+    mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: t1, value: 118, includeHistory: false }));
+    assert.equal(mock.subscriptions.length, 1, 'unchanged timestamp recovery should stay on core-only sub');
+    assert.equal(pushed.length, 1);
+    assert.equal(pushed[0].DEXCOM_STATUS, DEXCOM_STATUS.OK);
+    assert.equal(pushed[0].DEXCOM_VALUE, 118);
+    adapter.dispose();
+  }
+});
+
+test('Sync delay fix (C4): launch-snapshot +20s lag-absorb arms for 315-599s and does NOT arm at >= 600s', (t) => {
+  assert.equal(LAG_ABSORB_MAX_AGE_SEC, 600);
+
+  const clock = createVirtualClock(BASE_NOW_MS);
+  const forbidden = createForbiddenApiGuards();
+  clock.install();
+  t.after(() => { forbidden.assertZero(); clock.restore(); forbidden.restore(); });
+
+  // ageSec = 315 (lower bound): arms +20s lag-absorb
+  {
+    const mock = createMockPebble({ forbidden });
+    const adapter = new GlucosePluginAdapter({ pebble: mock.pebble, nowFn: clock.nowMs });
+    const ts315 = clock.nowSec() - 315;
+    let reply = null;
+    adapter.requestSnapshot(ts315, (p) => { reply = p; }, true);
+    mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: ts315, value: 110 }));
+    assert.ok(reply);
+    assert.notEqual(adapter.lagFallbackTimer, null, 'ageSec=315 launch snapshot must arm +20s lag-absorb');
+    clock.advanceBy(LAG_ABSORB_DELAY_MS - 1);
+    assert.equal(mock.subscriptions.length, 1);
+    clock.advanceBy(1);
+    assert.equal(mock.subscriptions.length, 2);
+    adapter.dispose();
+  }
+
+  // ageSec = 599 (upper bound): arms +20s lag-absorb
+  {
+    const mock = createMockPebble({ forbidden });
+    const adapter = new GlucosePluginAdapter({ pebble: mock.pebble, nowFn: clock.nowMs });
+    const ts599 = clock.nowSec() - 599;
+    let reply = null;
+    adapter.requestSnapshot(ts599, (p) => { reply = p; }, true);
+    mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: ts599, value: 111 }));
+    assert.ok(reply);
+    assert.notEqual(adapter.lagFallbackTimer, null, 'ageSec=599 launch snapshot must arm +20s lag-absorb');
+    adapter.dispose();
+  }
+
+  // ageSec = 600 (cap): does NOT arm +20s lag-absorb
+  {
+    const mock = createMockPebble({ forbidden });
+    const adapter = new GlucosePluginAdapter({ pebble: mock.pebble, nowFn: clock.nowMs });
+    const ts600 = clock.nowSec() - 600;
+    let reply = null;
+    adapter.requestSnapshot(ts600, (p) => { reply = p; }, true);
+    mock.subscriptions[0].onData(makeGlucoseEnvelope({ readingTs: ts600, value: 112 }));
+    assert.ok(reply);
+    assert.equal(adapter.lagFallbackTimer, null, 'ageSec=600 launch snapshot must NOT arm +20s lag-absorb');
+    adapter.dispose();
+  }
+});
+
+test('Sync delay fix (C5, H1, M3): runReadyFetch catch-up parity for stale OK/NET_ERR/NONE vs fresh <330s OK', (t) => {
+  // 1) Stale OK at exact 330s boundary with due weather sends explicit forceFull 48B reply without waiting for weather
+  {
+    const staleTs = BASE_NOW_SEC - 330;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(staleTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: '0',
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      assert.equal(h.exports.READY_REPLY_STALE_SEC, 330);
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(gSub && wSub, 'stale OK launch must request glucose AND fetch due weather separately');
+
+      // Glucose replies unchanged while weather is still pending -> MUST send immediately with 48B history
+      gSub.onData(makeGlucoseEnvelope({ readingTs: staleTs, value: 120, includeHistory: true }));
+      assert.equal(h.mock.sentMessages.length, 1, 'stale OK reply must not block behind due weather');
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.OK);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_HISTORY.length, 48, 'must forceFull 48B history even on unchanged reading');
+      assert.equal('WEATHER_STATUS' in h.mock.sentMessages[0], false);
+
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 70, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 2);
+      assert.equal(h.mock.sentMessages[1].WEATHER_STATUS, WEATHER_STATUS.OK);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2) Stale NET_ERR relaunch sends explicit reply with forceFull history
+  {
+    const staleTs = BASE_NOW_SEC - 400;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(staleTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+      gSub.onData(makeGlucoseEnvelope({ readingTs: staleTs, value: 130, includeHistory: true }));
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.OK);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_HISTORY.length, 48);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3) NONE relaunch sends explicit reply (even with fresh timestamp)
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NONE),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+      gSub.onData(makeGlucoseEnvelope({ status: 'nodata', includeScalar: false, values: [] }));
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.NONE);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4) Fresh <330s OK with LAST_DEXCOM_STATUS === null stays silent (0 BLE packets)
+  {
+    const freshTs = BASE_NOW_SEC - 329;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+      gSub.onData(makeGlucoseEnvelope({ readingTs: freshTs, value: 120, includeHistory: true }));
+      assert.equal(h.mock.sentMessages.length, 0, 'fresh <330s OK (null status) must stay silent');
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Sync delay fix (C2, H3, M2): inDexcomFailCooldown + stale launch waits for async enumeratePlugins, emits direct NET_ERR without renewing fail timestamp, and auto-attaches after cooldown', async (t) => {
+  const staleTs = BASE_NOW_SEC - 500;
+  const origFailMs = BASE_NOW_MS - 30000; // 90s remaining of 120s cooldown
+  let resolveEnum = null;
+  let enumCalls = 0;
+
+  const h = createIndexHarness({
+    initialStorage: {
+      LAST_DEXCOM_TS: String(staleTs),
+      LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+      LAST_DEXCOM_FAIL_MS: String(origFailMs),
+      LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+    },
+    enumeratePlugins: () => {
+      enumCalls += 1;
+      if (enumCalls === 1) {
+        return new Promise((resolve) => { resolveEnum = resolve; });
+      }
+      return [{
+        name: DEXCOM_PLUGIN_NAME,
+        uuid: DEXCOM_PLUGIN_UUID,
+        sources: [{ category: 'health', items: ['glucose'] }]
+      }];
+    }
+  });
+  t.after(h.cleanup);
+
+  h.mock.emit('ready', {});
+  h.clock.advanceBy(h.exports.READY_DEFER_MS);
+
+  // Must wait for async enumeratePlugins() before flashing NET_ERR
+  assert.equal(h.mock.sentMessages.length, 0);
+  assert.equal(typeof resolveEnum, 'function');
+
+  // Plugin IS still installed
+  resolveEnum([{
+    name: DEXCOM_PLUGIN_NAME,
+    uuid: DEXCOM_PLUGIN_UUID,
+    sources: [{ category: 'health', items: ['glucose'] }]
+  }]);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Direct NET_ERR sent without touching LAST_DEXCOM_FAIL_MS or LAST_DEXCOM_STATUS
+  assert.equal(h.mock.sentMessages.length, 1);
+  assert.deepEqual(h.mock.sentMessages[0], { DEXCOM_STATUS: DEXCOM_STATUS.NET_ERR });
+  assert.equal(h.storage.getItem('LAST_DEXCOM_FAIL_MS'), String(origFailMs), 'must not renew LAST_DEXCOM_FAIL_MS');
+  assert.equal(h.storage.getItem('LAST_DEXCOM_STATUS'), String(DEXCOM_STATUS.OK), 'must not overwrite LAST_DEXCOM_STATUS');
+  assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 0);
+
+  // Wait remaining cooldown -> auto-attaches silently
+  const remainingMs = 120000 - (h.clock.nowMs() - origFailMs);
+  h.clock.advanceBy(remainingMs - 1);
+  assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 0);
+  h.clock.advanceBy(1);
+  assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 1, 'must auto-attach when cooldown expires');
+});
+
+test('Sync delay fix (H6): appmessage REQUEST_DATA preempting windowUnsynced runReadyFetch does not commit SETTINGS_SYNC_KEY early', (t) => {
+  const staleTs = BASE_NOW_SEC - 400;
+  const h = createIndexHarness({
+    initialStorage: {
+      LAST_DEXCOM_TS: String(staleTs),
+      LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+      LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+      CGM_PLOT_WINDOW_MIN: '360',
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+    }
+  });
+  t.after(h.cleanup);
+
+  // runReadyFetch launches windowUnsynced glucose fetch (in flight, no reply yet)
+  h.mock.emit('ready', {});
+  h.clock.advanceBy(h.exports.READY_DEFER_MS);
+  const readySub = h.mock.subscriptions.find((s) => s.category === 'health');
+  assert.ok(readySub);
+  assert.equal(h.mock.sentMessages.length, 0);
+
+  // Watch REQUEST_DATA=1 preempts it
+  h.mock.emit('appmessage', { payload: { REQUEST_DATA: 1, DEXCOM_TIMESTAMP: staleTs } });
+  const reqSub = h.mock.subscriptions.filter((s) => s.category === 'health').pop();
+  assert.notEqual(reqSub, readySub);
+
+  // Preempted runReadyFetch must NOT have flushed bare settings or updated SETTINGS_SYNC_KEY
+  assert.equal(h.mock.sentMessages.length, 0, 'preempted windowUnsynced runReadyFetch must not flush bare settings');
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+
+  // Once REQUEST_DATA completes with full 6h history, SETTINGS_SYNC_KEY commits cleanly
+  reqSub.onData(makeGlucoseEnvelope({ readingTs: staleTs + 300, value: 129, includeHistory: true }));
+  assert.equal(h.mock.sentMessages.length, 1);
+  assert.equal(h.mock.sentMessages[0].CGM_PLOT_WINDOW_MIN, 360);
+  assert.equal(h.mock.sentMessages[0].DEXCOM_HISTORY.length, 144);
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0');
+});
+
+test('Sync delay fix (H7): onUnsolicitedPayload delivers stale (>=360s) and error-recovery catch-up glucose immediately without waiting on due weather', (t) => {
+  // 1) Stale (>= 360s) catch-up sends immediately even when localStorage throws
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(BASE_NOW_SEC - 100),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      assert.equal(h.mock.sentMessages.length, 0);
+
+      // Make localStorage throw so both isWeatherDue -> true and catch-up relies on meta.prevAckedTs / meta.prevSentStatus
+      const origGet = h.storage.getItem;
+      h.storage.getItem = () => { throw new Error('SecurityError'); };
+
+      h.clock.advanceBy(400 * 1000);
+      const activeGSub = h.mock.subscriptions.filter((s) => s.category === 'health').pop();
+      assert.ok(activeGSub);
+      activeGSub.onData(makeGlucoseEnvelope({ readingTs: h.clock.nowSec() - 10, value: 141 }));
+      h.storage.getItem = origGet;
+
+      // Glucose MUST be delivered immediately without waiting for weather
+      assert.equal(h.mock.sentMessages.length, 1, 'stale >=360s catch-up glucose must not block on due weather');
+      assert.equal(h.mock.sentMessages[0].DEXCOM_VALUE, 141);
+      assert.equal('WEATHER_STATUS' in h.mock.sentMessages[0], false);
+
+      const prefSub = h.mock.subscriptions.find((s) => s.category === 'preferences');
+      if (prefSub) {
+        prefSub.onData({ instances: [{ properties: { temperature: { shortText: { text: 'F' } } } }] });
+      }
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(wSub, 'due weather should still be fetched separately');
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 68, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 2);
+      assert.equal(h.mock.sentMessages[1].WEATHER_STATUS, WEATHER_STATUS.OK);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2) Error-recovery catch-up (NET_ERR -> OK) sends immediately without waiting on due weather
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+
+      h.storage.setItem('LAST_WEATHER_FETCH_MS', '0');
+      gSub.onData(makeGlucoseEnvelope({ readingTs: freshTs, value: 133 }));
+      assert.equal(h.mock.sentMessages.length, 1, 'NET_ERR -> OK catch-up must not block on due weather');
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.OK);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_VALUE, 133);
+      assert.equal('WEATHER_STATUS' in h.mock.sentMessages[0], false);
+
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(wSub);
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 72, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 2);
+      assert.equal(h.mock.sentMessages[1].WEATHER_STATUS, WEATHER_STATUS.OK);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3) Routine <360s tick still coalesces/piggybacks due weather
+  {
+    const t1 = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(t1),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+
+      h.storage.setItem('LAST_WEATHER_FETCH_MS', '0');
+      h.clock.advanceBy(300 * 1000);
+      gSub.onData(makeGlucoseEnvelope({ readingTs: t1 + 300, value: 126 }));
+      assert.equal(h.mock.sentMessages.length, 0, 'routine <360s tick should still piggyback due weather');
+
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(wSub);
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 65, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_VALUE, 126);
+      assert.equal(h.mock.sentMessages[0].WEATHER_STATUS, WEATHER_STATUS.OK);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Review fix #1: REQUEST_DATA preserves in-flight weather and unsent piggybacked glucose; updateSettings respects protected domains', async (t) => {
+  // 1a) REQUEST_DATA=2 while runReadyFetch weather is in flight does NOT black-hole weather
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: '0',
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(wSub, 'runReadyFetch must start weather fetch');
+
+      // Watch sends REQUEST_DATA=2 while runReadyFetch weather is still pending
+      h.mock.emit('appmessage', { payload: { REQUEST_DATA: 2, DEXCOM_TIMESTAMP: freshTs } });
+      assert.equal(wSub.unsubscribed, false);
+
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 71, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 1, 'weather reply must not be black-holed by REQUEST_DATA=2');
+      assert.equal(h.mock.sentMessages[0].WEATHER_STATUS, WEATHER_STATUS.OK);
+      assert.equal(h.mock.sentMessages[0].WEATHER_TEMP, 71);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 1b) REQUEST_DATA=3 while runReadyFetch weather is in flight delivers BOTH glucose and weather
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: '0',
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(wSub);
+
+      h.mock.emit('appmessage', { payload: { REQUEST_DATA: 3, DEXCOM_TIMESTAMP: freshTs } });
+      const gSub = h.mock.subscriptions.filter((s) => s.category === 'health').pop();
+      gSub.onData(makeGlucoseEnvelope({ readingTs: freshTs + 300, value: 134 }));
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 66, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 2, 'both glucose and in-flight weather must be delivered');
+      assert.equal(h.mock.sentMessages.some((m) => m.DEXCOM_VALUE === 134), true);
+      assert.equal(h.mock.sentMessages.some((m) => m.WEATHER_TEMP === 66), true);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 1c) REQUEST_DATA=2 during onUnsolicitedPayload piggyback does NOT drop unsent glucose
+  {
+    const t1 = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(t1),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+
+      h.storage.setItem('LAST_WEATHER_FETCH_MS', '0');
+      h.clock.advanceBy(300 * 1000);
+      gSub.onData(makeGlucoseEnvelope({ readingTs: t1 + 300, value: 138 }));
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      assert.ok(wSub);
+      assert.equal(h.mock.sentMessages.length, 0);
+
+      h.mock.emit('appmessage', { payload: { REQUEST_DATA: 2, DEXCOM_TIMESTAMP: t1 } });
+      assert.equal(h.mock.sentMessages.length, 0);
+
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 73, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      assert.equal(h.mock.sentMessages.length, 1, 'piggybacked glucose must not be dropped by REQUEST_DATA=2');
+      assert.equal(h.mock.sentMessages[0].DEXCOM_VALUE, 138);
+      assert.equal(h.mock.sentMessages[0].WEATHER_TEMP, 73);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 1d) updateSettings (weather-only, force=true) preserves unsent piggybacked glucose
+  {
+    const t1 = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(t1),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        WEATHER_UNIT: 'f',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+
+      h.storage.setItem('LAST_WEATHER_FETCH_MS', '0');
+      h.clock.advanceBy(300 * 1000);
+      gSub.onData(makeGlucoseEnvelope({ readingTs: t1 + 300, value: 147 }));
+      assert.equal(h.mock.sentMessages.length, 0);
+
+      const updPromise = h.mock.sendConfigMessage({ type: 'updateSettings', settings: { WEATHER_UNIT: 'c' } });
+      assert.equal(h.mock.sentMessages.length, 1, 'weather-only updateSettings must flush unsent piggybacked glucose');
+      assert.equal(h.mock.sentMessages[0].DEXCOM_VALUE, 147);
+
+      const wSub2 = h.mock.subscriptions.filter((s) => s.category === 'weather').pop();
+      wSub2.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 68, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+      const updRes = await updPromise;
+      assert.equal(updRes.ok, true);
+      assert.equal(h.mock.sentMessages[1].WEATHER_TEMP, 20);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET_ERR and 3.5s COALESCE_DEADLINE_MS flush, updates on late full history ACK', async (t) => {
+  // 3a) Dexcom NET_ERR during windowUnsynced REQUEST_DATA=1 keeps old window 120
+  {
+    const t1 = BASE_NOW_SEC - 400;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(t1),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        CGM_PLOT_WINDOW_MIN: '360',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('appmessage', { payload: { REQUEST_DATA: 1, DEXCOM_TIMESTAMP: t1 } });
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      gSub.onError({ code: 'TIMEOUT' });
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.NET_ERR);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2').split('|')[1], '120', 'NET_ERR must not commit unsynced window 360');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3b) 3.5s COALESCE_DEADLINE_MS flush holds old window 120, then late full 6h history ACK commits 360
+  {
+    const t1 = BASE_NOW_SEC - 400;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(t1),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: '0',
+        WEATHER_UNIT: 'f',
+        CGM_PLOT_WINDOW_MIN: '360',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('appmessage', { payload: { REQUEST_DATA: 3, DEXCOM_TIMESTAMP: t1 } });
+      const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      wSub.onData({
+        instances: [{ properties: { temperature: { numericValue: { value: 70, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+      });
+
+      // Cross 3.5s COALESCE_DEADLINE_MS without Dexcom finishing
+      h.clock.advanceBy(3500);
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].WEATHER_STATUS, WEATHER_STATUS.OK);
+      assert.equal('DEXCOM_HISTORY' in h.mock.sentMessages[0], false);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2').split('|')[1], '120', 'deadline flush without history must keep old window 120');
+
+      // Late full 6h history arrives and ACKs -> commits 360
+      gSub.onData(makeGlucoseEnvelope({ readingTs: t1 + 300, value: 131, includeHistory: true }));
+      assert.equal(h.mock.sentMessages.length, 2);
+      assert.equal(h.mock.sentMessages[1].DEXCOM_HISTORY.length, 144);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2').split('|')[1], '360', 'late full history ACK must commit window 360');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3c) updateSettings plotWindowChanged returning NET_ERR keeps prevWindowMin (120)
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      const updPromise = h.mock.sendConfigMessage({ type: 'updateSettings', settings: { CGM_PLOT_WINDOW_HR: 6 } });
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+      gSub.onError({ code: 'TIMEOUT' });
+      const res = await updPromise;
+      assert.equal(res.ok, true);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2').split('|')[1], '120', 'updateSettings NET_ERR must keep prevWindowMin 120');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3d) Follow-up non-window updateSettings (THEME_MODE: 1) while windowUnsynced preserves held 120
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      const upd1Promise = h.mock.sendConfigMessage({ type: 'updateSettings', settings: { CGM_PLOT_WINDOW_HR: 6 } });
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+      gSub.onError({ code: 'TIMEOUT' });
+      const res1 = await upd1Promise;
+      assert.equal(res1.ok, true);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+
+      const res2 = await h.mock.sendConfigMessage({ type: 'updateSettings', settings: { THEME_MODE: 1 } });
+      assert.equal(res2.ok, true);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|1,20,7|0|0', 'non-window updateSettings must keep held window 120');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3e) Unsolicited NET_ERR push while windowUnsynced preserves held window 120
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        CGM_PLOT_WINDOW_MIN: '360',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+      assert.ok(gSub);
+
+      gSub.onData(makeGlucoseEnvelope({ status: 'net', includeScalar: false, includeHistory: false }));
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.NET_ERR);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2').split('|')[1], '120', 'unsolicited NET_ERR must preserve held window 120');
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Review fix #4: !watchNeedsReply fail cooldown guards async enumeratePlugins on unload and auto-attaches on cooldown expiry', async (t) => {
+  // 4a) unload during pending async enumeratePlugins() in !watchNeedsReply cooldown does NOT zombie-attach
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    let resolveEnum = null;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+        LAST_DEXCOM_FAIL_MS: String(BASE_NOW_MS - 30000),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      },
+      enumeratePlugins: () => new Promise((resolve) => { resolveEnum = resolve; })
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      assert.equal(typeof resolveEnum, 'function');
+
+      h.mock.emit('unload', {});
+      // Resolve with empty list after unload -> must NOT call attachSilent / subscribeToSource
+      resolveEnum([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 0);
+      assert.equal(h.mock.sentMessages.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4b) !watchNeedsReply cooldown auto-attaches when remaining cooldown expires
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    const failMs = BASE_NOW_MS - 30000; // 90s remaining
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+        LAST_DEXCOM_FAIL_MS: String(failMs),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 0);
+
+      const remainingMs = 120000 - (h.clock.nowMs() - failMs);
+      h.clock.advanceBy(remainingMs - 1);
+      assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 0);
+      h.clock.advanceBy(1);
+      assert.equal(h.mock.subscriptions.filter((s) => s.category === 'health').length, 1, 'must auto-attach after cooldown expires');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4c) Without unload, async enumeratePlugins() resolving [] during !watchNeedsReply cooldown clears fail ts & pushes NO_PLUGIN
+  {
+    const freshTs = BASE_NOW_SEC - 20;
+    let resolveEnum = null;
+    let enumCalls = 0;
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+        LAST_DEXCOM_FAIL_MS: String(BASE_NOW_MS - 30000),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      },
+      enumeratePlugins: () => {
+        enumCalls += 1;
+        if (enumCalls === 1) {
+          return new Promise((resolve) => { resolveEnum = resolve; });
+        }
+        return [];
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      assert.equal(typeof resolveEnum, 'function');
+      assert.equal(h.mock.sentMessages.length, 0);
+
+      // Plugin missing confirmed asynchronously during cooldown -> must clear LAST_DEXCOM_FAIL_MS and push NO_PLUGIN
+      resolveEnum([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(h.storage.getItem('LAST_DEXCOM_FAIL_MS'), null, 'must clear LAST_DEXCOM_FAIL_MS when plugin is missing');
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.NO_PLUGIN);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Review fix #5: forceFull launch snapshot failing attempt 1 still sends full 48B DEXCOM_HISTORY on +2s retry', (t) => {
+  const clock = createVirtualClock(BASE_NOW_MS);
+  const forbidden = createForbiddenApiGuards();
+  clock.install();
+  t.after(() => { forbidden.assertZero(); clock.restore(); forbidden.restore(); });
+
+  const replies = [];
+  const pushed = [];
+  const mock = createMockPebble({ forbidden });
+  const adapter = new GlucosePluginAdapter({
+    pebble: mock.pebble,
+    nowFn: clock.nowMs,
+    getPlotWindowMin: () => 120,
+    onUnsolicitedPayload: (p) => pushed.push(p)
+  });
+  t.after(() => adapter.dispose());
+
+  const staleTs = clock.nowSec() - 400;
+  adapter.requestSnapshot(staleTs, (p) => replies.push(p), true);
+  assert.equal(mock.subscriptions.length, 1);
+
+  // Attempt 1 fails with TIMEOUT -> dispatches NET_ERR reply, keeps _needsFullHistory = true
+  mock.subscriptions[0].onError({ code: 'TIMEOUT' });
+  assert.equal(replies.length, 1);
+  assert.deepEqual(replies[0], { DEXCOM_STATUS: DEXCOM_STATUS.NET_ERR });
+  assert.equal(adapter._needsFullHistory, true);
+
+  // +2s retry must request 'history' and deliver full 48B DEXCOM_HISTORY even at unchanged staleTs
+  clock.advanceBy(ERROR_RETRY_BASE_MS);
+  assert.equal(mock.subscriptions.length, 2);
+  assert.equal(mock.subscriptions[1].properties.includes('history'), true);
+
+  mock.subscriptions[1].onData(makeGlucoseEnvelope({ readingTs: staleTs, value: 123, includeHistory: true }));
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].DEXCOM_STATUS, DEXCOM_STATUS.OK);
+  assert.equal(pushed[0].DEXCOM_HISTORY.length, 48, 'retry after forceFull NET_ERR must send full 48B history');
+  assert.equal(adapter._needsFullHistory, false, '_needsFullHistory must reset once full history is dispatched');
+});
+
+test('Review fix #7: onUnsolicitedPayload falls back to stored LAST_DEXCOM_STATUS=NET_ERR when meta.prevSentStatus is null', (t) => {
+  const freshTs = BASE_NOW_SEC - 20;
+  let capturedOnUnsolicited = null;
+  const origAdapt = glucoseMod.GlucosePluginAdapter.prototype._dispatchToConsumer;
+  const h = createIndexHarness({
+    initialStorage: {
+      LAST_DEXCOM_TS: String(freshTs),
+      LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+      LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+      WEATHER_UNIT: 'f',
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+    }
+  });
+  try {
+    h.mock.emit('ready', {});
+    h.clock.advanceBy(h.exports.READY_DEFER_MS);
+    const gSub = h.mock.subscriptions.find((s) => s.category === 'health');
+    assert.ok(gSub);
+
+    // Override _dispatchToConsumer once to pass meta.prevSentStatus === null with a fresh prevAckedTs (< 360s)
+    // so ONLY the localStorage LAST_DEXCOM_STATUS=NET_ERR fallback can mark isCatchUp=true.
+    h.storage.setItem('LAST_WEATHER_FETCH_MS', '0');
+    glucoseMod.GlucosePluginAdapter.prototype._dispatchToConsumer = function (payload, hadTrailingNull, readingTs, mappedStatus) {
+      capturedOnUnsolicited = this._onUnsolicitedPayload;
+      this.watchAwaitingReply = false;
+      this._pendingPullCallback = null;
+      this._pendingPullForceFull = false;
+      capturedOnUnsolicited(payload, { prevAckedTs: freshTs, prevSentStatus: null });
+    };
+
+    gSub.onData(makeGlucoseEnvelope({ readingTs: freshTs + 20, value: 135, includeHistory: true }));
+    assert.equal(typeof capturedOnUnsolicited, 'function');
+    assert.equal(h.mock.sentMessages.length, 1, 'meta.prevSentStatus===null must fall back to stored NET_ERR and bypass weather hold');
+    assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.OK);
+    assert.equal(h.mock.sentMessages[0].DEXCOM_VALUE, 135);
+    assert.equal('WEATHER_STATUS' in h.mock.sentMessages[0], false);
+
+    const wSub = h.mock.subscriptions.find((s) => s.category === 'weather');
+    assert.ok(wSub, 'due weather must still run separately');
+    wSub.onData({
+      instances: [{ properties: { temperature: { numericValue: { value: 67, unit: 'F' } }, condition: { shortText: { text: 'Clear' } } } }]
+    });
+    assert.equal(h.mock.sentMessages.length, 2);
+    assert.equal(h.mock.sentMessages[1].WEATHER_STATUS, WEATHER_STATUS.OK);
+  } finally {
+    glucoseMod.GlucosePluginAdapter.prototype._dispatchToConsumer = origAdapt;
+    h.cleanup();
   }
 });

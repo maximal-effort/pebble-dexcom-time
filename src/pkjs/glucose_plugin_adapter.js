@@ -120,8 +120,9 @@ var PHASE_LOCK_MAX_AGE_SEC = 45;
 var PHASE_ANCHOR_OFFSET_SEC = 315;
 var LAG_FALLBACK_OFFSET_SEC = 332;
 var OVERDUE_MIN_AGE_SEC = 315;
+var LAG_ABSORB_MAX_AGE_SEC = 600;
 var LAG_ABSORB_DELAY_MS = 20000;
-var SNAPSHOT_TIMEOUT_MS = 10000;
+var SNAPSHOT_TIMEOUT_MS = 15000;
 var ERROR_RETRY_BASE_MS = 2000;
 var ERROR_RETRY_MAX_DELAY_MS = 16000;
 var ERROR_RETRY_MAX_ATTEMPTS = 3;
@@ -874,6 +875,7 @@ function GlucosePluginAdapter(options) {
   this._pluginWatchCount = 0;
   this._pendingPullCallback = null;
   this._pendingPullForceFull = false;
+  this._needsFullHistory = false;
   this._lastDeliveredHadTrailingNull = false;
   this._lastStatusCode = DEXCOM_STATUS.SYNC;
   this._lastStatusReason = 'sync';
@@ -980,6 +982,7 @@ GlucosePluginAdapter.prototype.dispose = function () {
   this.lastDeliveredTs = 0;
   this.watchAwaitingReply = false;
   this._pendingPullForceFull = false;
+  this._needsFullHistory = false;
   var cb = this._pendingPullCallback;
   this._pendingPullCallback = null;
   if (typeof cb === 'function') {
@@ -1109,7 +1112,7 @@ GlucosePluginAdapter.prototype._schedulePhaseControl = function (parsed, nowSec)
   // Overdue (nowSec - readingTs >= 315 and readingTs === watchAckedTs):
   // fire at most ONE +20s lag-absorb re-subscribe (~T+352s, clearing 15s dedup floor before watch T+370s)
   if (ageSec >= OVERDUE_MIN_AGE_SEC && readingTs === this.watchAckedTs) {
-    if (!this.watchAwaitingReply && this._lagAbsorbTs !== readingTs) {
+    if ((!this.watchAwaitingReply || ageSec < LAG_ABSORB_MAX_AGE_SEC) && this._lagAbsorbTs !== readingTs) {
       this._lagAbsorbTs = readingTs;
       this.lagAbsorbAttempted = true;
       this.lagFallbackTimer = setTimeout(function () {
@@ -1154,6 +1157,8 @@ GlucosePluginAdapter.prototype._schedulePhaseControl = function (parsed, nowSec)
 };
 
 GlucosePluginAdapter.prototype._dispatchToConsumer = function (payload, hadTrailingNull, readingTs, mappedStatus) {
+  var prevAckedTs = this.watchAckedTs;
+  var prevSentStatus = this.lastSentWatchStatus;
   var isReply = this.watchAwaitingReply;
   var pullCb = this._pendingPullCallback;
   this.watchAwaitingReply = false;
@@ -1162,6 +1167,12 @@ GlucosePluginAdapter.prototype._dispatchToConsumer = function (payload, hadTrail
 
   if (payload) {
     if (mappedStatus === DEXCOM_STATUS.OK && isFiniteNumber(readingTs) && readingTs > 0) {
+      var hasFullHist = Array.isArray(payload.DEXCOM_HISTORY) &&
+                        payload.DEXCOM_HISTORY.length >= 4 &&
+                        ((payload.DEXCOM_HISTORY[0] | (payload.DEXCOM_HISTORY[1] << 8)) !== DELTA_HISTORY_MAGIC);
+      if (hasFullHist) {
+        this._needsFullHistory = false;
+      }
       this.watchAckedTs = readingTs;
       this.lastDeliveredTs = readingTs;
       this.lastSentWatchStatus = DEXCOM_STATUS.OK;
@@ -1173,6 +1184,7 @@ GlucosePluginAdapter.prototype._dispatchToConsumer = function (payload, hadTrail
           mappedStatus === DEXCOM_STATUS.NONE ||
           mappedStatus === DEXCOM_STATUS.NO_PLUGIN) {
         // Watch clears persisted history on SETUP/AUTH_ERR/NONE/NO_PLUGIN (dexcom_layer.c clear_history)
+        this._needsFullHistory = false;
         this.watchAckedTs = 0;
         this.lastDeliveredTs = 0;
         this._lastDeliveredHadTrailingNull = true;
@@ -1186,7 +1198,7 @@ GlucosePluginAdapter.prototype._dispatchToConsumer = function (payload, hadTrail
   }
 
   if (payload && typeof this._onUnsolicitedPayload === 'function') {
-    this._onUnsolicitedPayload(payload);
+    this._onUnsolicitedPayload(payload, { prevAckedTs: prevAckedTs, prevSentStatus: prevSentStatus });
   }
 };
 
@@ -1200,16 +1212,18 @@ GlucosePluginAdapter.prototype._canServeCoreWithoutHistory = function (parsed, n
   if (!isFiniteNumber(this.watchAckedTs) || this.watchAckedTs <= 0) {
     return false;
   }
-  if (this._pendingPullForceFull || this._lastDeliveredHadTrailingNull) {
+  if (this._pendingPullForceFull || this._needsFullHistory || this._lastDeliveredHadTrailingNull) {
     return false;
+  }
+  if (parsed.readingTs === this.watchAckedTs) {
+    return true;
   }
   var winBins = resolveHistoryBinCount(Math.floor(this._getPlotWindowMin() / 5));
   if (computeDexcomDisplayShift(parsed.readingTs, nowSec, winBins) !== 0) {
     return false;
   }
   var stepSec = parsed.readingTs - this.watchAckedTs;
-  return parsed.readingTs === this.watchAckedTs ||
-    (stepSec >= DEXCOM_DELTA_MIN_STEP_SEC && stepSec <= DEXCOM_DELTA_MAX_STEP_SEC);
+  return stepSec >= DEXCOM_DELTA_MIN_STEP_SEC && stepSec <= DEXCOM_DELTA_MAX_STEP_SEC;
 };
 
 GlucosePluginAdapter.prototype._handleData = function (envelope) {
@@ -1264,13 +1278,16 @@ GlucosePluginAdapter.prototype._handleData = function (envelope) {
                                unpackedCheck.props.history !== null);
 
   var suppressThreshold = this.suppressInitialIfTsLE;
+  var watchIsOk = (this.lastSentWatchStatus === null || this.lastSentWatchStatus === DEXCOM_STATUS.OK);
   var isSilentSuppressed = (
+    watchIsOk &&
     !this.watchAwaitingReply &&
     mappedStatus === DEXCOM_STATUS.OK &&
     suppressThreshold > 0 &&
     readingTs <= suppressThreshold
   );
   var isOverdueUnchanged = (
+    watchIsOk &&
     mappedStatus === DEXCOM_STATUS.OK &&
     readingTs > 0 &&
     readingTs === this.watchAckedTs &&
@@ -1338,7 +1355,7 @@ GlucosePluginAdapter.prototype._handleData = function (envelope) {
   if (this.watchAwaitingReply) {
     if (mappedStatus === DEXCOM_STATUS.OK) {
       var winMin = this._getPlotWindowMin();
-      var built = this._buildOkPayload(parsed, nowSec, winMin, this.watchAckedTs, this._pendingPullForceFull);
+      var built = this._buildOkPayload(parsed, nowSec, winMin, this.watchAckedTs, this._pendingPullForceFull || this._needsFullHistory);
       this._dispatchToConsumer(built.payload, built.hadTrailingNull, readingTs, mappedStatus);
     } else {
       this._dispatchToConsumer(enforceInt32Payload({ DEXCOM_STATUS: mappedStatus }), false, 0, mappedStatus);
@@ -1353,7 +1370,7 @@ GlucosePluginAdapter.prototype._handleData = function (envelope) {
   }
 
   // 2. Silent 'ready' seeding suppression
-  if (mappedStatus === DEXCOM_STATUS.OK && suppressThreshold > 0 && readingTs <= suppressThreshold) {
+  if (watchIsOk && mappedStatus === DEXCOM_STATUS.OK && suppressThreshold > 0 && readingTs <= suppressThreshold) {
     if (this.watchAckedTs < readingTs) {
       this.watchAckedTs = readingTs;
     }
@@ -1375,7 +1392,7 @@ GlucosePluginAdapter.prototype._handleData = function (envelope) {
 
   if (mappedStatus === DEXCOM_STATUS.OK) {
     var winMinPush = this._getPlotWindowMin();
-    var builtPush = this._buildOkPayload(parsed, nowSec, winMinPush, this.watchAckedTs, false);
+    var builtPush = this._buildOkPayload(parsed, nowSec, winMinPush, this.watchAckedTs, this._needsFullHistory);
     this._dispatchToConsumer(builtPush.payload, builtPush.hadTrailingNull, readingTs, mappedStatus);
   } else {
     this._dispatchToConsumer(enforceInt32Payload({ DEXCOM_STATUS: mappedStatus }), false, 0, mappedStatus);
@@ -1410,7 +1427,10 @@ GlucosePluginAdapter.prototype._scheduleErrorRetry = function () {
     if (myGen !== self._subGen) {
       return;
     }
-    self._resubscribe(self.watchAckedTs);
+    var retrySuppressTs = (self.lastSentWatchStatus === null || self.lastSentWatchStatus === DEXCOM_STATUS.OK)
+      ? self.watchAckedTs
+      : 0;
+    self._resubscribe(retrySuppressTs);
   }, delayMs);
   if (this._errorRetryTimer && typeof this._errorRetryTimer.unref === 'function') {
     this._errorRetryTimer.unref();
@@ -1590,7 +1610,7 @@ GlucosePluginAdapter.prototype._handleError = function (err) {
 };
 
 GlucosePluginAdapter.prototype._shouldRequestHistory = function (suppressTs) {
-  if (this._pendingPullForceFull || this._lastDeliveredHadTrailingNull) {
+  if (this._pendingPullForceFull || this._needsFullHistory || this._lastDeliveredHadTrailingNull) {
     return true;
   }
   var refTs = (isFiniteNumber(suppressTs) && suppressTs > 0) ? suppressTs : this.watchAckedTs;
@@ -1773,6 +1793,7 @@ GlucosePluginAdapter.prototype.attachSilent = function (suppressInitialIfTsLE, i
   }
 
   if (seedTs > 0) {
+    this._needsFullHistory = false;
     if (this.watchAckedTs < seedTs) {
       this.watchAckedTs = seedTs;
     }
@@ -1802,7 +1823,11 @@ GlucosePluginAdapter.prototype.requestSnapshot = function (watchLastTs, onResult
   }
   this.watchAwaitingReply = true;
   this._pendingPullCallback = (typeof onResult === 'function') ? onResult : null;
-  this._pendingPullForceFull = Boolean(forceFull) || (ts === 0);
+  var wantFull = Boolean(forceFull) || (ts === 0);
+  this._pendingPullForceFull = wantFull;
+  if (wantFull) {
+    this._needsFullHistory = true;
+  }
 
   this._subscribe(0);
 };
@@ -1835,6 +1860,7 @@ if (typeof module !== 'undefined' && module.exports) {
     PHASE_LOCK_MAX_AGE_SEC: PHASE_LOCK_MAX_AGE_SEC,
     PHASE_ANCHOR_OFFSET_SEC: PHASE_ANCHOR_OFFSET_SEC,
     LAG_FALLBACK_OFFSET_SEC: LAG_FALLBACK_OFFSET_SEC,
+    LAG_ABSORB_MAX_AGE_SEC: LAG_ABSORB_MAX_AGE_SEC,
     LAG_ABSORB_DELAY_MS: LAG_ABSORB_DELAY_MS,
     parseGlucoseUnit: parseGlucoseUnit,
     convertGlucoseToMgDl: convertGlucoseToMgDl,

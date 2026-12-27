@@ -16,6 +16,7 @@
 #define DEXCOM_HERO_TTL_SEC          3600   // 1h hero reading & trend arrow TTL
 #define DEXCOM_PLOT_TTL_SEC          21600  // 6h max plot window TTL
 #define DEXCOM_PERSIST_CHECKPOINT_S  10800  // 3h background flash checkpoint (full flush on deinit)
+#define DEXCOM_LAUNCH_REFRESH_TIMEOUT_MS 21000u
 
 typedef enum {
   STATUS_TONE_MUTED = 0,
@@ -133,6 +134,8 @@ static bool s_cache_dirty = false;
 static int s_status = DEXCOM_STATUS_SYNC;
 static bool s_has_valid_reading = false;
 static bool s_bt_connected = true;
+static bool s_launch_refreshing = false;
+static AppTimer *s_launch_refresh_timer = NULL;
 static uint16_t s_history[CGM_MAX_HISTORY_LEN];
 
 // Cached hero / watermark layout state
@@ -140,6 +143,8 @@ static char s_hero_text[16] = "SYNC";
 static char s_sub_text[16] = "WAIT";
 static char s_age_text[16] = "";
 static bool s_hero_showing_reading = false;
+static bool s_hide_curve_for_overlay = false;
+static bool s_age_pill_muted = false;
 static uint8_t s_status_tone = STATUS_TONE_MUTED;
 static AaFont *s_wm_font = NULL;
 static int s_wm_x = 0;
@@ -191,6 +196,42 @@ static bool is_plot_cache_fresh(int now) {
   }
   int64_t anchor_age64 = (int64_t)now - (int64_t)s_history_anchor_ts;
   return (anchor_age64 >= -60) && (anchor_age64 < DEXCOM_PLOT_TTL_SEC);
+}
+
+static void recompute_plot_points(int now);
+static void update_hero_layout(int now);
+static int clinical_state_at(int now);
+static void sync_time_stripe(int now);
+
+static bool clear_launch_refresh(void) {
+  bool was = s_launch_refreshing;
+  if (s_launch_refresh_timer) {
+    app_timer_cancel(s_launch_refresh_timer);
+    s_launch_refresh_timer = NULL;
+  }
+  s_launch_refreshing = false;
+  return was;
+}
+
+static CgmLaunchRefreshMode active_launch_refresh_mode(int now) {
+  if (!s_launch_refreshing) {
+    return CGM_LAUNCH_REFRESH_NONE;
+  }
+  return cgm_launch_refresh_mode(s_status, s_has_valid_reading, s_timestamp, now, s_bt_connected);
+}
+
+static void launch_refresh_timer_cb(void *ctx) {
+  (void)ctx;
+  s_launch_refresh_timer = NULL;
+  if (!s_launch_refreshing) {
+    return;
+  }
+  s_launch_refreshing = false;
+  int now = (int)time(NULL);
+  recompute_plot_points(now);
+  update_hero_layout(now);
+  sync_time_stripe(now);
+  dexcom_layer_mark_dirty();
 }
 
 static void persist_cgm_config(void) {
@@ -469,6 +510,7 @@ static void recompute_plot_points(int now) {
 
   s_cached_live_beacon = (s_status == DEXCOM_STATUS_OK) &&
                          s_bt_connected &&
+                         !s_launch_refreshing &&
                          is_hero_reading_fresh(now) &&
                          (s_last_shift_bins == 0) &&
                          (s_cached_y[s_window_bins - 1] >= 0);
@@ -485,7 +527,10 @@ static void update_hero_layout(int now) {
   bool show_reading = false;
   uint8_t status_tone = STATUS_TONE_MUTED;
   s_age_text[0] = '\0';
+  s_hide_curve_for_overlay = false;
+  s_age_pill_muted = false;
 
+  CgmLaunchRefreshMode lr_mode = active_launch_refresh_mode(now);
   if (!s_bt_connected) {
     if (s_status == DEXCOM_STATUS_OK && is_hero_reading_fresh(now)) {
       show_reading = true;
@@ -501,10 +546,21 @@ static void update_hero_layout(int now) {
       snprintf(s_sub_text, sizeof(s_sub_text), s_has_valid_reading ? "OLD" : "OFF");
       status_tone = STATUS_TONE_MUTED;
     }
+  } else if (lr_mode == CGM_LAUNCH_REFRESH_OVERLAY) {
+    show_reading = false;
+    snprintf(s_hero_text, sizeof(s_hero_text), "UPDATING");
+    snprintf(s_sub_text, sizeof(s_sub_text), "GLUCOSE...");
+    s_hide_curve_for_overlay = true;
+    status_tone = STATUS_TONE_MUTED;
   } else if (s_status == DEXCOM_STATUS_OK) {
     if (is_hero_reading_fresh(now)) {
       show_reading = true;
-      cgm_format_dexcom_age(s_timestamp, now, s_age_text, sizeof(s_age_text));
+      if (lr_mode == CGM_LAUNCH_REFRESH_QUIET_PILL) {
+        snprintf(s_age_text, sizeof(s_age_text), "SYNC...");
+        s_age_pill_muted = true;
+      } else {
+        cgm_format_dexcom_age(s_timestamp, now, s_age_text, sizeof(s_age_text));
+      }
     } else if (s_has_valid_reading && s_timestamp > 0 &&
                ((int64_t)now - (int64_t)s_timestamp) >= DEXCOM_HERO_TTL_SEC) {
       const DexcomStatusSpec *spec = &s_status_specs[DEXCOM_STATUS_NONE];
@@ -757,8 +813,8 @@ static void update_hero_layout(int now) {
   }
 }
 
-static void sync_time_stripe(void) {
-  time_layer_set_stripe_state(dexcom_layer_get_clinical_state());
+static void sync_time_stripe(int now) {
+  time_layer_set_stripe_state(clinical_state_at(now));
 }
 
 static void fb_stamp_dot_2x2(GBitmap *fb, GRect fb_bounds, GRect clip, int x, int y, uint8_t color_argb) {
@@ -958,34 +1014,36 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
   }
 
   // 4. Thin 2px curve + r=2 dots; red strictly when outside configured Y-axis bounds
-  GColor line_col = t->curve_ink;
-  GColor dot_in   = t->curve_ink;
-  GColor dot_off  = t->alert;
+  if (!s_hide_curve_for_overlay) {
+    GColor line_col = t->curve_ink;
+    GColor dot_in   = t->curve_ink;
+    GColor dot_off  = t->alert;
 
-  graphics_context_set_stroke_width(ctx, 2);
-  graphics_context_set_stroke_color(ctx, line_col);
-  for (int i = 1; i < s_window_bins; i++) {
-    if (s_cached_y[i - 1] >= 0 && s_cached_y[i] >= 0) {
-      graphics_draw_line(ctx,
-                         GPoint((int)s_bin_x[i - 1], (int)s_cached_y[i - 1]),
-                         GPoint((int)s_bin_x[i], (int)s_cached_y[i]));
+    graphics_context_set_stroke_width(ctx, 2);
+    graphics_context_set_stroke_color(ctx, line_col);
+    for (int i = 1; i < s_window_bins; i++) {
+      if (s_cached_y[i - 1] >= 0 && s_cached_y[i] >= 0) {
+        graphics_draw_line(ctx,
+                           GPoint((int)s_bin_x[i - 1], (int)s_cached_y[i - 1]),
+                           GPoint((int)s_bin_x[i], (int)s_cached_y[i]));
+      }
     }
-  }
 
-  for (int i = 0; i < s_window_bins; i++) {
-    if (s_cached_y[i] < 0) continue;
-    graphics_context_set_fill_color(ctx, s_cached_off_chart[i] ? dot_off : dot_in);
-    graphics_fill_circle(ctx, GPoint((int)s_bin_x[i], (int)s_cached_y[i]), 2);
-  }
+    for (int i = 0; i < s_window_bins; i++) {
+      if (s_cached_y[i] < 0) continue;
+      graphics_context_set_fill_color(ctx, s_cached_off_chart[i] ? dot_off : dot_in);
+      graphics_fill_circle(ctx, GPoint((int)s_bin_x[i], (int)s_cached_y[i]), 2);
+    }
 
-  if (s_cached_live_beacon) {
-    int last_i = s_window_bins - 1;
-    int lx_b = (int)s_bin_x[last_i];
-    int ly_b = (int)s_cached_y[last_i];
-    graphics_context_set_fill_color(ctx, s_cached_off_chart[last_i] ? dot_off : dot_in);
-    graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 3);
-    graphics_context_set_fill_color(ctx, t->bg);
-    graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 1);
+    if (s_cached_live_beacon) {
+      int last_i = s_window_bins - 1;
+      int lx_b = (int)s_bin_x[last_i];
+      int ly_b = (int)s_cached_y[last_i];
+      graphics_context_set_fill_color(ctx, s_cached_off_chart[last_i] ? dot_off : dot_in);
+      graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 3);
+      graphics_context_set_fill_color(ctx, t->bg);
+      graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 1);
+    }
   }
 
   // 5 & 6. Y-axis & X-axis labels batched under a single FB capture/release
@@ -1062,7 +1120,7 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
     }
   }
 
-  // 8. Stale elapsed age (>= 6m) or NO BT red pill (cached position avoids watermark/arrow collisions)
+  // 8. Stale elapsed age (>= 6m) or NO BT red pill (or muted SYNC... during launch refresh)
   if (s_hero_showing_reading && s_age_text[0] != '\0' && s_age_w > 0 && f16) {
     int ax = (int)s_age_x;
     int ay = (int)s_age_y;
@@ -1071,7 +1129,7 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
     graphics_fill_rect(ctx, GRect(ax - 2, ay - 1, aw + 4, asc16 + 2), 2, GCornersAll);
     aa_font_draw_text_solid(ctx, layer, f16, s_age_text,
                             GRect(ax, ay, aw + 2, asc16 + 2),
-                            GTextAlignmentLeft, t->alert, t->bg);
+                            GTextAlignmentLeft, s_age_pill_muted ? t->ink_secondary : t->alert, t->bg);
   }
 
   fb_band_cache_capture(&s_dexcom_cache, ctx, t->bg, t->is_dark);
@@ -1164,15 +1222,18 @@ static void restore_persisted_state(int now) {
 }
 
 void dexcom_layer_init(Layer *window_layer) {
+  clear_launch_refresh();
   s_value = 0;
   s_trend = 0;
   s_timestamp = 0;
   s_status = DEXCOM_STATUS_SYNC;
   s_has_valid_reading = false;
-  s_bt_connected = true;
+  s_bt_connected = connection_service_peek_pebble_app_connection();
   s_cache_dirty = false;
   s_last_persisted_ts = 0;
   s_hero_showing_reading = false;
+  s_hide_curve_for_overlay = false;
+  s_age_pill_muted = false;
   s_wm_font = NULL;
   s_dynamic_max = false;
   s_glucose_unit = CGM_UNIT_MGDL;
@@ -1196,6 +1257,11 @@ void dexcom_layer_init(Layer *window_layer) {
   int now = (int)time(NULL);
   fb_band_cache_init(&s_dexcom_cache, LAYOUT_DEXCOM_FRAME.origin.y, LAYOUT_DEXCOM_FRAME.size.h);
   restore_persisted_state(now);
+  if (cgm_launch_refresh_mode(s_status, s_has_valid_reading, s_timestamp, now, s_bt_connected) !=
+      CGM_LAUNCH_REFRESH_NONE) {
+    s_launch_refresh_timer = app_timer_register(DEXCOM_LAUNCH_REFRESH_TIMEOUT_MS, launch_refresh_timer_cb, NULL);
+    s_launch_refreshing = (s_launch_refresh_timer != NULL);
+  }
   recompute_bin_x();
   recompute_plot_points(now);
   update_hero_layout(now);
@@ -1203,10 +1269,11 @@ void dexcom_layer_init(Layer *window_layer) {
   s_dexcom_layer = layer_create(LAYOUT_DEXCOM_FRAME);
   layer_set_update_proc(s_dexcom_layer, dexcom_update_proc);
   layer_add_child(window_layer, s_dexcom_layer);
-  sync_time_stripe();
+  sync_time_stripe(now);
 }
 
 void dexcom_layer_deinit(void) {
+  clear_launch_refresh();
   int now = (int)time(NULL);
   if (s_cache_dirty &&
       (s_status == DEXCOM_STATUS_OK || s_status == DEXCOM_STATUS_NET_ERR)) {
@@ -1274,6 +1341,7 @@ bool dexcom_layer_update_data_ex(int value, int trend, int timestamp, const uint
     }
   }
 
+  bool was_launch = clear_launch_refresh();
   bool unchanged = s_has_valid_reading &&
                    s_status == DEXCOM_STATUS_OK &&
                    s_value == value &&
@@ -1282,6 +1350,12 @@ bool dexcom_layer_update_data_ex(int value, int trend, int timestamp, const uint
                    s_history_anchor_ts == next_anchor &&
                    memcmp(s_history, next_history, sizeof(s_history)) == 0;
   if (unchanged) {
+    if (was_launch) {
+      recompute_plot_points(now);
+      update_hero_layout(now);
+      sync_time_stripe(now);
+      dexcom_layer_mark_dirty();
+    }
     return true;
   }
 
@@ -1303,7 +1377,7 @@ bool dexcom_layer_update_data_ex(int value, int trend, int timestamp, const uint
 
   recompute_plot_points(now);
   update_hero_layout(now);
-  sync_time_stripe();
+  sync_time_stripe(now);
   dexcom_layer_mark_dirty();
   return true;
 }
@@ -1358,9 +1432,7 @@ void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target
   }
   recompute_plot_points(now);
   update_hero_layout(now);
-  if (changed_thresh || changed_unit) {
-    sync_time_stripe();
-  }
+  sync_time_stripe(now);
   dexcom_layer_mark_dirty();
 }
 
@@ -1381,6 +1453,7 @@ void dexcom_layer_set_glucose_unit(uint8_t unit) {
 }
 
 void dexcom_layer_set_status(int status) {
+  bool was_launch = clear_launch_refresh();
   int prev_status = s_status;
   bool cleared = false;
   if (status == DEXCOM_STATUS_SETUP ||
@@ -1424,12 +1497,13 @@ void dexcom_layer_set_status(int status) {
     }
   }
 
-  if (prev_status == status && !cleared) {
+  if (prev_status == status && !cleared && !was_launch) {
     return;
   }
   int now = (int)time(NULL);
   s_status = status;
   if (status == DEXCOM_STATUS_NET_ERR &&
+      (prev_status != status) &&
       (s_has_valid_reading || s_history_anchor_ts > 0) &&
       (prev_status != DEXCOM_STATUS_OK || s_last_persisted_ts == 0)) {
     if (is_hero_reading_fresh(now) || is_plot_cache_fresh(now)) {
@@ -1444,19 +1518,20 @@ void dexcom_layer_set_status(int status) {
   }
   recompute_plot_points(now);
   update_hero_layout(now);
-  sync_time_stripe();
+  sync_time_stripe(now);
   dexcom_layer_mark_dirty();
 }
 
 void dexcom_layer_set_bt_connected(bool connected) {
-  if (s_bt_connected == connected) {
+  bool was_launch = (!connected) ? clear_launch_refresh() : false;
+  if (s_bt_connected == connected && !was_launch) {
     return;
   }
   int now = (int)time(NULL);
   s_bt_connected = connected;
   recompute_plot_points(now);
   update_hero_layout(now);
-  sync_time_stripe();
+  sync_time_stripe(now);
   dexcom_layer_mark_dirty();
 }
 
@@ -1479,26 +1554,31 @@ void dexcom_layer_update_age(int now) {
     }
   }
 
-  if (was_showing && !is_hero_reading_fresh(now)) {
+  if (was_showing &&
+      (!is_hero_reading_fresh(now) ||
+       active_launch_refresh_mode(now) == CGM_LAUNCH_REFRESH_OVERLAY)) {
     if (!recomputed) {
       recompute_plot_points(now);
       update_hero_layout(now);
     }
-    sync_time_stripe();
+    sync_time_stripe(now);
     dirty = true;
   } else if (s_hero_showing_reading) {
     bool trend_expired = had_arrow && (get_effective_trend(now) == 0);
     if (trend_expired) {
       if (!recomputed) {
+        recompute_plot_points(now);
         update_hero_layout(now);
       }
-      sync_time_stripe();
+      sync_time_stripe(now);
       dirty = true;
     } else if (s_bt_connected) {
-      cgm_format_dexcom_age(s_timestamp, now, next_age, sizeof(next_age));
-      if (strcmp(s_age_text, next_age) != 0) {
-        update_hero_layout(now);
-        dirty = true;
+      if (active_launch_refresh_mode(now) != CGM_LAUNCH_REFRESH_QUIET_PILL) {
+        cgm_format_dexcom_age(s_timestamp, now, next_age, sizeof(next_age));
+        if (strcmp(s_age_text, next_age) != 0) {
+          update_hero_layout(now);
+          dirty = true;
+        }
       }
     } else {
       char age_part[8];
@@ -1558,6 +1638,7 @@ void dexcom_layer_set_compact_layout(GRect frame, int plot_x0_c, int plot_w_c, i
     recompute_bin_x();
     recompute_plot_points(now);
     update_hero_layout(now);
+    sync_time_stripe(now);
   }
 
   if (frame_changed || metrics_changed) {
@@ -1592,11 +1673,17 @@ int dexcom_layer_get_status(void) {
   return s_status;
 }
 
-int dexcom_layer_get_clinical_state(void) {
-  int now = (int)time(NULL);
+static int clinical_state_at(int now) {
+  if (active_launch_refresh_mode(now) == CGM_LAUNCH_REFRESH_OVERLAY) {
+    return CLINICAL_STRIPE_NONE;
+  }
   if (s_status != DEXCOM_STATUS_OK || !is_hero_reading_fresh(now)) {
     return CLINICAL_STRIPE_NONE;
   }
   return cgm_clinical_state_unit(s_value, get_effective_trend(now), s_thresholds.target_min, s_thresholds.target_max,
                                  s_glucose_unit);
+}
+
+int dexcom_layer_get_clinical_state(void) {
+  return clinical_state_at((int)time(NULL));
 }

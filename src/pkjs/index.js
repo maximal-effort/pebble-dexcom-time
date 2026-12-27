@@ -68,6 +68,8 @@ var SETTINGS_SYNC_KEY = 'LAST_SYNCED_SETTINGS_V2';
 
 var READY_DEFER_MS = 200;                  // Defer 'ready' so OS-respawned 'appmessage' runs first
 var READY_DEXCOM_FRESH_SEC = 360;          // Match watch POLL_DEXCOM_SLACK_SEC
+var READY_REPLY_STALE_SEC = 330;           // 5.5 min phone skew cushion (> 320s) for stale relaunch replies
+var ERROR_ENUM_TIMEOUT_MS = 1500;          // Timeout for async enumeratePlugins() check during fail cooldown
 var READY_WEATHER_FRESH_MS = 1800000;      // 30 min (day: 06:00..23:59)
 var READY_WEATHER_OVERNIGHT_FRESH_MS = 7200000; // 2 hrs (overnight: 00:00..05:59)
 var WEATHER_PIGGYBACK_LEAD_MS = 150000;    // 2m30s lead matching C POLL_WEATHER_PIGGYBACK_LEAD_SEC
@@ -1031,11 +1033,21 @@ if (typeof Pebble !== 'undefined') {
   var weatherInFlightCb = null;
   var weatherReqGen = 0;
   var readyTimer = null;
+  var failCooldownTimer = null;
+  var failCooldownEnumGen = 0;
   var activeBatches = [];
   var glucoseRecoveryState = null;
   var weatherRecoveryState = null;
   var preemptedGlucoseWaiters = [];
   var preemptedWeatherWaiters = [];
+
+  var clearFailCooldownTimer = function () {
+    failCooldownEnumGen += 1;
+    if (failCooldownTimer !== null) {
+      clearTimeout(failCooldownTimer);
+      failCooldownTimer = null;
+    }
+  };
 
   var hasFullDexcomHistory = function (payload) {
     return Boolean(
@@ -1142,7 +1154,10 @@ if (typeof Pebble !== 'undefined') {
     var remaining = [];
     for (var i = 0; i < activeBatches.length; i++) {
       var entry = activeBatches[i];
-      if ((cancelDexcom && entry.doDexcom) || (cancelWeather && entry.doWeather)) {
+      var overlaps = (cancelDexcom && entry.doDexcom) || (cancelWeather && entry.doWeather);
+      var hasProtectedDomain = (!cancelDexcom && entry.hasUnsentDexcom()) ||
+                               (!cancelWeather && entry.doWeather);
+      if (overlaps && !hasProtectedDomain) {
         entry.cancel();
       } else {
         entry.stripSettings();
@@ -1188,6 +1203,10 @@ if (typeof Pebble !== 'undefined') {
       extra: settingsToAppMessage(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit),
       onAck: function (meta) {
         if (meta && meta.settingsStripped) {
+          return;
+        }
+        if (windowUnsynced && meta && meta.dexcomHistorySynced === false) {
+          lsSet(localStorage, SETTINGS_SYNC_KEY, heldSig);
           return;
         }
         lsSet(localStorage, SETTINGS_SYNC_KEY, sig);
@@ -1276,13 +1295,24 @@ if (typeof Pebble !== 'undefined') {
     getPlotWindowMin: function () {
       return loadStoredPlotWindowMin(localStorage);
     },
-    onUnsolicitedPayload: function (dexPayload) {
+    onUnsolicitedPayload: function (dexPayload, meta) {
       if (!dexPayload) {
         return;
       }
+      var nowMs = Date.now();
+      var nowSec = Math.floor(nowMs / 1000);
+      var metaPrevTs = (meta && isFiniteNumber(meta.prevAckedTs) && meta.prevAckedTs > 0) ? meta.prevAckedTs : 0;
+      var prevTs = metaPrevTs > 0 ? metaPrevTs : loadValidatedDexcomTs(localStorage, nowMs);
+      var prevStatus = (meta && isFiniteNumber(meta.prevSentStatus)) ? meta.prevSentStatus : loadStoredDexcomStatus(localStorage);
+      if (prevStatus === null && prevTs > 0) {
+        prevStatus = DEXCOM_STATUS.OK;
+      }
+      var isCatchUp = (dexPayload.DEXCOM_STATUS === DEXCOM_STATUS.OK) &&
+                      (prevTs === 0 || (nowSec - prevTs) >= READY_DEXCOM_FRESH_SEC ||
+                       (prevStatus !== null && prevStatus !== DEXCOM_STATUS.OK));
+
       recordGlucoseOutcome(dexPayload, false);
 
-      var nowMs = Date.now();
       var settingsSync = buildPendingSettingsSync(false);
       var effectiveDexPayload = dexPayload;
       var includeSettings = Boolean(settingsSync.extra);
@@ -1305,8 +1335,14 @@ if (typeof Pebble !== 'undefined') {
         if (!(meta && meta.dexcomStripped)) {
           recordGlucoseOutcome(effectiveDexPayload, true);
         }
-        if (includeSettings && typeof settingsSync.onAck === 'function') {
-          settingsSync.onAck(meta);
+        if (includeSettings) {
+          if (settingsSync.windowUnsynced &&
+              effectiveDexPayload.DEXCOM_STATUS === DEXCOM_STATUS.NET_ERR &&
+              typeof settingsSync.onAckKeepWindow === 'function') {
+            settingsSync.onAckKeepWindow(meta);
+          } else if (typeof settingsSync.onAck === 'function') {
+            settingsSync.onAck(meta);
+          }
         }
       };
       var onPushFail = function (err) {
@@ -1322,7 +1358,12 @@ if (typeof Pebble !== 'undefined') {
                         isWeatherDue(localStorage, nowMs, WEATHER_PIGGYBACK_LEAD_MS);
 
       if (needWeather) {
-        runCoalescedFetch(false, true, false, 0, extraDict, onPushAck, onPushFail);
+        if (isCatchUp) {
+          messageQueue.enqueue(extraDict, onPushAck, onPushFail);
+          fetchWeather(false);
+        } else {
+          runCoalescedFetch(false, true, false, 0, extraDict, onPushAck, onPushFail);
+        }
       } else {
         messageQueue.enqueue(extraDict, onPushAck, onPushFail);
       }
@@ -1360,7 +1401,7 @@ if (typeof Pebble !== 'undefined') {
 
   // Run Glucose + Weather in parallel and coalesce into ONE BLE AppMessage whenever both finish
   // within COALESCE_DEADLINE_MS (so slow weather never delays urgent CGM glucose).
-  var runCoalescedFetch = function (doDexcom, doWeather, force, watchLastTs, extraDict, onAck, onFailure, cancelMode) {
+  var runCoalescedFetch = function (doDexcom, doWeather, force, watchLastTs, extraDict, onAck, onFailure, cancelMode, forceFullDexcom) {
     if (force) {
       if (cancelMode === 'domain') {
         cancelOverlappingBatches(doDexcom, doWeather);
@@ -1368,6 +1409,8 @@ if (typeof Pebble !== 'undefined') {
         cancelAllPendingBatches();
       }
     }
+
+    var effectiveForceDexcom = Boolean(force || forceFullDexcom);
 
     var pending = (doDexcom ? 1 : 0) + (doWeather ? 1 : 0);
     if (pending === 0) {
@@ -1381,7 +1424,7 @@ if (typeof Pebble !== 'undefined') {
 
     if (pending === 1 && (!extraDict || Object.keys(extraDict).length === 0) && !onAck && !onFailure) {
       if (doDexcom) {
-        fetchGlucose(force, watchLastTs);
+        fetchGlucose(effectiveForceDexcom, watchLastTs);
       } else {
         fetchWeather(force);
       }
@@ -1398,6 +1441,9 @@ if (typeof Pebble !== 'undefined') {
     var batchEntry = {
       doDexcom: Boolean(doDexcom),
       doWeather: Boolean(doWeather),
+      hasUnsentDexcom: function () {
+        return !flushed && !cancelled && hasAnyKey(merged, DEXCOM_DATA_KEYS);
+      },
       stripSettings: function () {
         if (!flushed && !cancelled) {
           stripKeys(merged, SETTINGS_DATA_KEYS);
@@ -1463,7 +1509,20 @@ if (typeof Pebble !== 'undefined') {
               recordWeatherOutcome(snapDict, true);
             }
             if (typeof onAck === 'function') {
-              onAck({ settingsStripped: sStripped, dexcomStripped: dStripped, weatherStripped: wStripped });
+              var dexHasFull = hasFullDexcomHistory(snapDict);
+              var dexCleared = hasDexcom && (
+                snapDict.DEXCOM_STATUS === DEXCOM_STATUS.SETUP ||
+                snapDict.DEXCOM_STATUS === DEXCOM_STATUS.AUTH_ERR ||
+                snapDict.DEXCOM_STATUS === DEXCOM_STATUS.NONE ||
+                snapDict.DEXCOM_STATUS === DEXCOM_STATUS.NO_PLUGIN
+              );
+              var dexcomHistorySynced = Boolean(!dStripped && (dexHasFull || dexCleared));
+              onAck({
+                settingsStripped: sStripped,
+                dexcomStripped: dStripped,
+                weatherStripped: wStripped,
+                dexcomHistorySynced: dexcomHistorySynced
+              });
             }
           },
           function (err) {
@@ -1499,11 +1558,27 @@ if (typeof Pebble !== 'undefined') {
         if (payload && Object.keys(payload).length > 0) {
           var isDex = hasAnyKey(payload, DEXCOM_DATA_KEYS);
           var isWx = hasAnyKey(payload, WEATHER_DATA_KEYS);
+          var lateDexSynced = isDex && (
+            hasFullDexcomHistory(payload) ||
+            payload.DEXCOM_STATUS === DEXCOM_STATUS.SETUP ||
+            payload.DEXCOM_STATUS === DEXCOM_STATUS.AUTH_ERR ||
+            payload.DEXCOM_STATUS === DEXCOM_STATUS.NONE ||
+            payload.DEXCOM_STATUS === DEXCOM_STATUS.NO_PLUGIN
+          );
           messageQueue.enqueue(
             payload,
             function (meta) {
-              if (isDex && !(meta && meta.dexcomStripped)) recordGlucoseOutcome(payload, true);
+              var lateDStripped = Boolean(meta && meta.dexcomStripped);
+              if (isDex && !lateDStripped) recordGlucoseOutcome(payload, true);
               if (isWx && !(meta && meta.weatherStripped)) recordWeatherOutcome(payload, true);
+              if (lateDexSynced && !lateDStripped && !settingsStripped && typeof onAck === 'function') {
+                onAck({
+                  settingsStripped: false,
+                  dexcomStripped: false,
+                  weatherStripped: true,
+                  dexcomHistorySynced: true
+                });
+              }
             },
             isDex ? function (err) {
               if (!(err && err.dexcomStripped)) {
@@ -1534,11 +1609,18 @@ if (typeof Pebble !== 'undefined') {
       }
     }
 
+    var onDexcomBranchDone = function (payload) {
+      if (!flushed && !cancelled && payload === null) {
+        batchEntry.stripSettings();
+      }
+      onBranchDone(payload);
+    };
+
     if (doWeather) {
       fetchWeather(force, onBranchDone);
     }
     if (doDexcom) {
-      fetchGlucose(force, watchLastTs, onBranchDone);
+      fetchGlucose(effectiveForceDexcom, watchLastTs, onDexcomBranchDone);
     }
   };
 
@@ -1743,6 +1825,7 @@ if (typeof Pebble !== 'undefined') {
             clearTimeout(readyTimer);
             readyTimer = null;
           }
+          clearFailCooldownTimer();
 
           var gBranchDone = false;
           var gTimer = null;
@@ -2002,23 +2085,25 @@ if (typeof Pebble !== 'undefined') {
         clearTimeout(readyTimer);
         readyTimer = null;
       }
+      clearFailCooldownTimer();
 
       var result = processClaySettings(cleanDict, localStorage);
       if (result.weatherUnitChanged) {
         weatherAdapter.clearPermissionDenied();
       }
+      var pendingSync = buildPendingSettingsSync(false);
       var savedSig = settingsSignature(result.thresholds, result.plotWindowMin, result.themeConfig, result.plotDynamicMax, result.glucoseUnit);
 
       var extraDict = mergeDicts({}, result.appMessage);
       var doDexcom = false;
       var cachedWinPayload = null;
 
-      if (result.plotWindowChanged) {
+      if (result.plotWindowChanged || pendingSync.windowUnsynced) {
         // Serve widened/narrowed winBins instantly from lastEnvelopeCache with 0 extra plugin requests
         cachedWinPayload = glucoseAdapter.buildPayloadForWindow(result.plotWindowMin);
         if (cachedWinPayload) {
           mergeAppMessageDicts(extraDict, cachedWinPayload);
-        } else {
+        } else if (result.plotWindowChanged) {
           doDexcom = true;
         }
       }
@@ -2027,7 +2112,13 @@ if (typeof Pebble !== 'undefined') {
 
       var onUpdateAck = function (meta) {
         if (!(meta && meta.settingsStripped)) {
-          lsSet(localStorage, SETTINGS_SYNC_KEY, savedSig);
+          if (pendingSync.windowUnsynced && !cachedWinPayload &&
+              (!doDexcom || (meta && meta.dexcomHistorySynced === false)) &&
+              typeof pendingSync.onAckKeepWindow === 'function') {
+            pendingSync.onAckKeepWindow(meta);
+          } else {
+            lsSet(localStorage, SETTINGS_SYNC_KEY, savedSig);
+          }
         }
         if (cachedWinPayload && !(meta && meta.dexcomStripped)) {
           recordGlucoseOutcome(cachedWinPayload, true);
@@ -2108,11 +2199,18 @@ if (typeof Pebble !== 'undefined') {
 
   var runReadyFetch = function () {
     readyTimer = null;
-    var settingsSync = buildPendingSettingsSync(false);
+    clearFailCooldownTimer();
 
     var nowMs = Date.now();
+    var nowSec = Math.floor(nowMs / 1000);
     var lastDexcomTs = loadValidatedDexcomTs(localStorage, nowMs);
     var lastDexcomStatus = loadStoredDexcomStatus(localStorage);
+    var normalizedStatus = (lastDexcomStatus === null && lastDexcomTs > 0) ? DEXCOM_STATUS.OK : lastDexcomStatus;
+    var isStaleOrMissing = (lastDexcomTs <= 0) || ((nowSec - lastDexcomTs) >= READY_REPLY_STALE_SEC);
+    var watchNeedsReply = (normalizedStatus === DEXCOM_STATUS.NONE) ||
+                          ((normalizedStatus === null || normalizedStatus === DEXCOM_STATUS.OK || normalizedStatus === DEXCOM_STATUS.NET_ERR) &&
+                           isStaleOrMissing);
+
     var lastDexcomFailMs = parseInt(lsGet(localStorage, 'LAST_DEXCOM_FAIL_MS') || '0', 10);
     var bypassFailCooldown = (
       lastDexcomStatus === DEXCOM_STATUS.SETUP ||
@@ -2123,7 +2221,130 @@ if (typeof Pebble !== 'undefined') {
                                isFinite(lastDexcomFailMs) && lastDexcomFailMs > 0 &&
                                (nowMs - lastDexcomFailMs) >= 0 && (nowMs - lastDexcomFailMs) < READY_FAIL_COOLDOWN_MS;
 
-    var needWeather = !weatherAdapter.isPermissionDenied(nowMs) && isWeatherDue(localStorage, nowMs);
+    var scheduleFailCooldownAttach = function (statusForAttach) {
+      var remainingMs = Math.max(100, READY_FAIL_COOLDOWN_MS - (Date.now() - lastDexcomFailMs));
+      if (failCooldownTimer !== null) {
+        clearTimeout(failCooldownTimer);
+        failCooldownTimer = null;
+      }
+      failCooldownTimer = setTimeout(function () {
+        failCooldownTimer = null;
+        if (!glucoseAdapter.isAttached()) {
+          glucoseAdapter.attachSilent(lastDexcomTs, statusForAttach);
+        }
+      }, remainingMs);
+      if (failCooldownTimer && typeof failCooldownTimer.unref === 'function') {
+        failCooldownTimer.unref();
+      }
+    };
+
+    var sendCooldownWatchReply = function () {
+      var coolSync = buildPendingSettingsSync(false);
+      var coolDict = coolSync.extra ? mergeDicts({}, coolSync.extra) : {};
+      coolDict.DEXCOM_STATUS = DEXCOM_STATUS.NET_ERR;
+      var coolOnAck = coolSync.windowUnsynced ? coolSync.onAckKeepWindow : coolSync.onAck;
+      // Direct enqueue: NEVER pass synthetic cooldown reply through recordGlucoseOutcome
+      messageQueue.enqueue(coolDict, coolOnAck, null);
+
+      scheduleFailCooldownAttach(DEXCOM_STATUS.NET_ERR);
+
+      var postWxNowMs = Date.now();
+      var postWxDue = !weatherInFlight &&
+                      !weatherAdapter.isPermissionDenied(postWxNowMs) &&
+                      isWeatherDue(localStorage, postWxNowMs);
+      if (postWxDue) {
+        fetchWeather(false);
+      }
+    };
+
+    var continueReadyFetch = function (stillInCooldown) {
+      var curSettingsSync = buildPendingSettingsSync(false);
+      var curNowMs = Date.now();
+      var curNeedWeather = !weatherInFlight &&
+                           !weatherAdapter.isPermissionDenied(curNowMs) &&
+                           isWeatherDue(localStorage, curNowMs);
+
+      if (stillInCooldown && watchNeedsReply) {
+        sendCooldownWatchReply();
+        return;
+      }
+
+      if (lastDexcomTs === 0 && lastDexcomStatus === null) {
+        // Fresh boot (no cached reading or status): coalesce initial glucose + weather + settings into ONE BLE AppMessage
+        runCoalescedFetch(true, curNeedWeather, false, 0, curSettingsSync.extra, curSettingsSync.onAck);
+        return;
+      }
+
+      if (!stillInCooldown && (watchNeedsReply ||
+          (curSettingsSync.windowUnsynced && !glucoseAdapter.buildPayloadForWindow(curSettingsSync.windowMin)))) {
+        var effectiveWatchTs = (normalizedStatus === DEXCOM_STATUS.OK || normalizedStatus === DEXCOM_STATUS.NET_ERR)
+          ? lastDexcomTs
+          : 0;
+        runCoalescedFetch(true, false, false, effectiveWatchTs, curSettingsSync.extra, curSettingsSync.onAck, null, null, true);
+        if (curNeedWeather) {
+          fetchWeather(false);
+        }
+        return;
+      }
+
+      // Silent 'ready' seeding: attach health/glucose without sending an initial BLE packet if unchanged
+      if (!stillInCooldown) {
+        glucoseAdapter.attachSilent(lastDexcomTs, lastDexcomStatus);
+      } else {
+        scheduleFailCooldownAttach(lastDexcomStatus);
+      }
+
+      // Re-evaluate after attachSilent in case a synchronous onData already piggybacked weather/settings
+      var postNowMs = Date.now();
+      var postSettingsSync = buildPendingSettingsSync(false);
+      var postNeedWeather = !weatherInFlight &&
+                            !weatherAdapter.isPermissionDenied(postNowMs) &&
+                            isWeatherDue(localStorage, postNowMs);
+      var postExtra = postSettingsSync.extra ? mergeDicts({}, postSettingsSync.extra) : null;
+      var postCachedWin = (postSettingsSync.windowUnsynced && postExtra)
+        ? glucoseAdapter.buildPayloadForWindow(postSettingsSync.windowMin)
+        : null;
+
+      if (postSettingsSync.windowUnsynced && postExtra && !postCachedWin && !stillInCooldown) {
+        runCoalescedFetch(true, postNeedWeather, false, 0, postExtra, postSettingsSync.onAck);
+        return;
+      }
+
+      if (postCachedWin && postExtra) {
+        mergeAppMessageDicts(postExtra, postCachedWin);
+      }
+
+      var postOnAck = (postSettingsSync.windowUnsynced && !postCachedWin)
+        ? postSettingsSync.onAckKeepWindow
+        : (postCachedWin
+            ? function (meta) {
+                if (typeof postSettingsSync.onAck === 'function') {
+                  postSettingsSync.onAck(meta);
+                }
+                if (!(meta && meta.dexcomStripped)) {
+                  recordGlucoseOutcome(postCachedWin, true);
+                  if (postCachedWin.DEXCOM_STATUS === DEXCOM_STATUS.OK) {
+                    glucoseAdapter.markWatchAcked(postCachedWin.DEXCOM_TIMESTAMP, DEXCOM_STATUS.OK);
+                  } else {
+                    glucoseAdapter.markWatchAcked(0, postCachedWin.DEXCOM_STATUS);
+                  }
+                }
+              }
+            : postSettingsSync.onAck);
+      var postOnFail = postCachedWin
+        ? function (err) {
+            if (!(err && err.dexcomStripped)) {
+              glucoseAdapter.onDeliveryFailed();
+            }
+          }
+        : null;
+
+      if (postNeedWeather) {
+        runCoalescedFetch(false, true, false, 0, postExtra, postOnAck, postOnFail);
+      } else if (postExtra) {
+        messageQueue.enqueue(postExtra, postOnAck, postOnFail);
+      }
+    };
 
     // Local plugin-presence check (0 HTTP) must NEVER be skipped by network fail cooldown:
     // if Pebble Dexcom Plugin was removed inside READY_FAIL_COOLDOWN_MS, push NO_PLUGIN immediately.
@@ -2142,8 +2363,50 @@ if (typeof Pebble !== 'undefined') {
           inDexcomFailCooldown = false;
         }
       } else if (rawEnum && typeof rawEnum.then === 'function') {
+        if (watchNeedsReply) {
+          var enumGen = failCooldownEnumGen;
+          var enumSettled = false;
+          var enumTimer = setTimeout(function () {
+            if (enumSettled || enumGen !== failCooldownEnumGen) {
+              return;
+            }
+            enumSettled = true;
+            failCooldownTimer = null;
+            continueReadyFetch(true);
+          }, ERROR_ENUM_TIMEOUT_MS);
+          if (enumTimer && typeof enumTimer.unref === 'function') {
+            enumTimer.unref();
+          }
+          failCooldownTimer = enumTimer;
+          rawEnum.then(function (list) {
+            if (enumSettled || enumGen !== failCooldownEnumGen) {
+              return;
+            }
+            enumSettled = true;
+            clearFailCooldownTimer();
+            if (Array.isArray(list) && !hasTargetPluginLocal(list)) {
+              lsRemove(localStorage, 'LAST_DEXCOM_FAIL_MS');
+              continueReadyFetch(false);
+            } else {
+              continueReadyFetch(true);
+            }
+          }, function () {
+            if (enumSettled || enumGen !== failCooldownEnumGen) {
+              return;
+            }
+            enumSettled = true;
+            clearFailCooldownTimer();
+            continueReadyFetch(true);
+          });
+          return;
+        }
+        var silentEnumGen = failCooldownEnumGen;
         rawEnum.then(function (list) {
+          if (silentEnumGen !== failCooldownEnumGen) {
+            return;
+          }
           if (Array.isArray(list) && !hasTargetPluginLocal(list)) {
+            clearFailCooldownTimer();
             lsRemove(localStorage, 'LAST_DEXCOM_FAIL_MS');
             if (!glucoseAdapter.isAttached()) {
               glucoseAdapter.attachSilent(lastDexcomTs, lastDexcomStatus);
@@ -2153,112 +2416,7 @@ if (typeof Pebble !== 'undefined') {
       }
     }
 
-    if (lastDexcomTs === 0 && lastDexcomStatus === null) {
-      // Fresh boot (no cached reading or status): coalesce initial glucose + weather + settings into ONE BLE AppMessage
-      if (!inDexcomFailCooldown) {
-        runCoalescedFetch(true, needWeather, false, 0, settingsSync.extra, settingsSync.onAck);
-      } else {
-        var bootCachedWin = settingsSync.windowUnsynced
-          ? glucoseAdapter.buildPayloadForWindow(settingsSync.windowMin)
-          : null;
-        var bootExtra = settingsSync.extra ? mergeDicts({}, settingsSync.extra) : null;
-        if (bootCachedWin && bootExtra) {
-          mergeAppMessageDicts(bootExtra, bootCachedWin);
-        }
-        var bootOnAck = (settingsSync.windowUnsynced && !bootCachedWin)
-          ? settingsSync.onAckKeepWindow
-          : (bootCachedWin
-              ? function (meta) {
-                  if (typeof settingsSync.onAck === 'function') {
-                    settingsSync.onAck(meta);
-                  }
-                  if (!(meta && meta.dexcomStripped)) {
-                    recordGlucoseOutcome(bootCachedWin, true);
-                    if (bootCachedWin.DEXCOM_STATUS === DEXCOM_STATUS.OK) {
-                      glucoseAdapter.markWatchAcked(bootCachedWin.DEXCOM_TIMESTAMP, DEXCOM_STATUS.OK);
-                    } else {
-                      glucoseAdapter.markWatchAcked(0, bootCachedWin.DEXCOM_STATUS);
-                    }
-                  }
-                }
-              : settingsSync.onAck);
-        var bootOnFail = bootCachedWin
-          ? function (err) {
-              if (!(err && err.dexcomStripped)) {
-                glucoseAdapter.onDeliveryFailed();
-              }
-            }
-          : null;
-        if (needWeather) {
-          runCoalescedFetch(false, true, false, 0, bootExtra, bootOnAck, bootOnFail);
-        } else if (bootExtra) {
-          messageQueue.enqueue(bootExtra, bootOnAck, bootOnFail);
-        }
-      }
-      return;
-    }
-
-    if (settingsSync.windowUnsynced && !inDexcomFailCooldown &&
-        !glucoseAdapter.buildPayloadForWindow(settingsSync.windowMin)) {
-      runCoalescedFetch(true, needWeather, false, 0, settingsSync.extra, settingsSync.onAck);
-      return;
-    }
-
-    // Silent 'ready' seeding: attach health/glucose without sending an initial BLE packet if unchanged
-    if (!inDexcomFailCooldown) {
-      glucoseAdapter.attachSilent(lastDexcomTs, lastDexcomStatus);
-    }
-
-    // Re-evaluate after attachSilent in case a synchronous onData already piggybacked weather/settings
-    var postNowMs = Date.now();
-    var postSettingsSync = buildPendingSettingsSync(false);
-    var postNeedWeather = !weatherInFlight &&
-                          !weatherAdapter.isPermissionDenied(postNowMs) &&
-                          isWeatherDue(localStorage, postNowMs);
-    var postExtra = postSettingsSync.extra ? mergeDicts({}, postSettingsSync.extra) : null;
-    var postCachedWin = (postSettingsSync.windowUnsynced && postExtra)
-      ? glucoseAdapter.buildPayloadForWindow(postSettingsSync.windowMin)
-      : null;
-
-    if (postSettingsSync.windowUnsynced && postExtra && !postCachedWin && !inDexcomFailCooldown) {
-      runCoalescedFetch(true, postNeedWeather, false, 0, postExtra, postSettingsSync.onAck);
-      return;
-    }
-
-    if (postCachedWin && postExtra) {
-      mergeAppMessageDicts(postExtra, postCachedWin);
-    }
-
-    var postOnAck = (postSettingsSync.windowUnsynced && !postCachedWin)
-      ? postSettingsSync.onAckKeepWindow
-      : (postCachedWin
-          ? function (meta) {
-              if (typeof postSettingsSync.onAck === 'function') {
-                postSettingsSync.onAck(meta);
-              }
-              if (!(meta && meta.dexcomStripped)) {
-                recordGlucoseOutcome(postCachedWin, true);
-                if (postCachedWin.DEXCOM_STATUS === DEXCOM_STATUS.OK) {
-                  glucoseAdapter.markWatchAcked(postCachedWin.DEXCOM_TIMESTAMP, DEXCOM_STATUS.OK);
-                } else {
-                  glucoseAdapter.markWatchAcked(0, postCachedWin.DEXCOM_STATUS);
-                }
-              }
-            }
-          : postSettingsSync.onAck);
-    var postOnFail = postCachedWin
-      ? function (err) {
-          if (!(err && err.dexcomStripped)) {
-            glucoseAdapter.onDeliveryFailed();
-          }
-        }
-      : null;
-
-    if (postNeedWeather) {
-      runCoalescedFetch(false, true, false, 0, postExtra, postOnAck, postOnFail);
-    } else if (postExtra) {
-      messageQueue.enqueue(postExtra, postOnAck, postOnFail);
-    }
+    continueReadyFetch(inDexcomFailCooldown);
   };
 
   Pebble.addEventListener('ready', function () {
@@ -2268,6 +2426,7 @@ if (typeof Pebble !== 'undefined') {
     if (readyTimer !== null) {
       clearTimeout(readyTimer);
     }
+    clearFailCooldownTimer();
     readyTimer = setTimeout(runReadyFetch, READY_DEFER_MS);
     if (readyTimer && typeof readyTimer.unref === 'function') {
       readyTimer.unref();
@@ -2282,6 +2441,7 @@ if (typeof Pebble !== 'undefined') {
         clearTimeout(readyTimer);
         readyTimer = null;
       }
+      clearFailCooldownTimer();
       var watchLastTs = Number(e.payload.DEXCOM_TIMESTAMP);
       if (!isFinite(watchLastTs) || watchLastTs <= 0) {
         watchLastTs = 0;
@@ -2348,6 +2508,10 @@ if (typeof Pebble !== 'undefined') {
             var storedStatus = loadStoredDexcomStatus(localStorage);
             glucoseAdapter.attachSilent(storedTs, storedStatus);
           }
+          stripSettingsFromPendingBatches();
+          if (effectiveDoDexcom) {
+            stripDexcomFromPendingBatches();
+          }
           runCoalescedFetch(
             effectiveDoDexcom,
             effectiveDoWeather,
@@ -2367,6 +2531,7 @@ if (typeof Pebble !== 'undefined') {
       clearTimeout(readyTimer);
       readyTimer = null;
     }
+    clearFailCooldownTimer();
     glucoseRecoveryState = null;
     weatherRecoveryState = null;
     cancelAllPendingBatches();
@@ -2400,6 +2565,7 @@ if (typeof module !== 'undefined' && module.exports) {
     WEATHER_STATUS: WEATHER_STATUS,
     THEME_MODE: THEME_MODE,
     READY_DEFER_MS: READY_DEFER_MS,
+    READY_REPLY_STALE_SEC: READY_REPLY_STALE_SEC,
     READY_WEATHER_FRESH_MS: READY_WEATHER_FRESH_MS,
     READY_WEATHER_OVERNIGHT_FRESH_MS: READY_WEATHER_OVERNIGHT_FRESH_MS,
     DELTA_HISTORY_MAGIC: DELTA_HISTORY_MAGIC,

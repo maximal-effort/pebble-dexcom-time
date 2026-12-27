@@ -485,3 +485,30 @@ void cgm_format_dexcom_age(int timestamp, int now, char *out, size_t out_size) {
     snprintf(out, out_size, "1H+");
   }
 }
+
+CgmLaunchRefreshMode cgm_launch_refresh_mode(int status, bool has_valid_reading,
+                                             int reading_ts, int now_ts, bool bt_connected) {
+  if (!bt_connected) {
+    return CGM_LAUNCH_REFRESH_NONE;
+  }
+  int64_t age64 = (int64_t)now_ts - (int64_t)reading_ts;
+  if (status == DEXCOM_STATUS_SYNC) {
+    return CGM_LAUNCH_REFRESH_OVERLAY;
+  }
+  if (status == DEXCOM_STATUS_OK) {
+    if (!has_valid_reading || reading_ts <= 0 || age64 < -60 || age64 >= CGM_TREND_MAX_AGE_SEC) {
+      return CGM_LAUNCH_REFRESH_OVERLAY;
+    }
+    if (age64 >= CGM_FRESH_HOLD_SEC) {
+      return CGM_LAUNCH_REFRESH_QUIET_PILL;
+    }
+    return CGM_LAUNCH_REFRESH_NONE;
+  }
+  if (status == DEXCOM_STATUS_NET_ERR) {
+    if (!has_valid_reading || reading_ts <= 0 || age64 < -60 || age64 >= CGM_FRESH_HOLD_SEC) {
+      return CGM_LAUNCH_REFRESH_OVERLAY;
+    }
+    return CGM_LAUNCH_REFRESH_NONE;
+  }
+  return CGM_LAUNCH_REFRESH_NONE;
+}

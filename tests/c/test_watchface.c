@@ -1106,12 +1106,95 @@ static void test_layout_and_quick_view(void) {
   assert(e70.plot_y0 + e70.plot_h <= e70.dexcom_frame.size.h);
 }
 
+static void test_launch_refresh_mode(void) {
+  const int now = 1700000000;
+  const int all_statuses[] = {
+    DEXCOM_STATUS_OK,
+    DEXCOM_STATUS_SYNC,
+    DEXCOM_STATUS_SETUP,
+    DEXCOM_STATUS_AUTH_ERR,
+    DEXCOM_STATUS_NET_ERR,
+    DEXCOM_STATUS_NONE,
+    DEXCOM_STATUS_NO_PLUGIN,
+    99
+  };
+
+  /* bt_connected == false on all statuses -> NONE */
+  for (size_t i = 0; i < sizeof(all_statuses) / sizeof(all_statuses[0]); i++) {
+    int st = all_statuses[i];
+    assert(cgm_launch_refresh_mode(st, true, now, now, false) == CGM_LAUNCH_REFRESH_NONE);
+    assert(cgm_launch_refresh_mode(st, true, now - 400, now, false) == CGM_LAUNCH_REFRESH_NONE);
+    assert(cgm_launch_refresh_mode(st, true, now - 1000, now, false) == CGM_LAUNCH_REFRESH_NONE);
+    assert(cgm_launch_refresh_mode(st, false, 0, now, false) == CGM_LAUNCH_REFRESH_NONE);
+  }
+
+  /* DEXCOM_STATUS_SYNC -> OVERLAY */
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_SYNC, false, 0, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_SYNC, true, now, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_SYNC, true, now - 400, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_SYNC, true, now - 1000, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+
+  /* DEXCOM_STATUS_OK: fresh -> NONE, 360..599 -> QUIET_PILL, >=600 / invalid -> OVERLAY */
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now + 60, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 20, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 359, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 360, now, true) == CGM_LAUNCH_REFRESH_QUIET_PILL);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 480, now, true) == CGM_LAUNCH_REFRESH_QUIET_PILL);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 599, now, true) == CGM_LAUNCH_REFRESH_QUIET_PILL);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 600, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 1500, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 3600, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now - 21600, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, 0, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, false, now, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, now + 61, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+
+  /* DEXCOM_STATUS_NET_ERR: fresh -> NONE, stale/missing -> OVERLAY */
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, now + 60, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, now, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, now - 359, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, now - 360, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, now - 600, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, 0, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, false, now, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, now + 61, now, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+
+  /* Other statuses -> NONE */
+  const int none_statuses[] = {
+    DEXCOM_STATUS_SETUP,
+    DEXCOM_STATUS_AUTH_ERR,
+    DEXCOM_STATUS_NONE,
+    DEXCOM_STATUS_NO_PLUGIN,
+    99
+  };
+  for (size_t i = 0; i < sizeof(none_statuses) / sizeof(none_statuses[0]); i++) {
+    int st = none_statuses[i];
+    assert(cgm_launch_refresh_mode(st, true, now, now, true) == CGM_LAUNCH_REFRESH_NONE);
+    assert(cgm_launch_refresh_mode(st, true, now - 400, now, true) == CGM_LAUNCH_REFRESH_NONE);
+    assert(cgm_launch_refresh_mode(st, true, now - 1000, now, true) == CGM_LAUNCH_REFRESH_NONE);
+    assert(cgm_launch_refresh_mode(st, false, 0, now, true) == CGM_LAUNCH_REFRESH_NONE);
+  }
+
+  /* INT32_MAX / INT32_MIN signed-overflow safety */
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MIN, INT32_MAX, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MAX, INT32_MIN, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, INT32_MIN, INT32_MAX, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_NET_ERR, true, INT32_MAX, INT32_MIN, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MAX - 359, INT32_MAX, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MAX - 360, INT32_MAX, true) == CGM_LAUNCH_REFRESH_QUIET_PILL);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MAX - 600, INT32_MAX, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MAX, INT32_MAX - 60, true) == CGM_LAUNCH_REFRESH_NONE);
+  assert(cgm_launch_refresh_mode(DEXCOM_STATUS_OK, true, INT32_MAX, INT32_MAX - 61, true) == CGM_LAUNCH_REFRESH_OVERLAY);
+}
+
 int main(void) {
   test_thresholds_validation_and_sanitize();
   test_map_y();
   test_decode_shift_and_delta_history();
   test_compute_next_anchor();
   test_format_dexcom_value_and_age();
+  test_launch_refresh_mode();
   test_window_and_x_labels();
   test_theme_schedule_and_clinical_stripe();
   test_format_time_and_date();

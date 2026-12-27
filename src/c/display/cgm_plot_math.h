@@ -17,6 +17,23 @@
 #define CGM_PLOT_H             73
 #define CGM_PLOT_Y_MAX         (CGM_PLOT_Y0 + CGM_PLOT_H - 1)
 #define CGM_FRESH_HOLD_SEC     360
+#define CGM_TREND_MAX_AGE_SEC  600
+
+typedef enum {
+  DEXCOM_STATUS_OK = 0,
+  DEXCOM_STATUS_SYNC = 1,
+  DEXCOM_STATUS_SETUP = 2,
+  DEXCOM_STATUS_AUTH_ERR = 3,
+  DEXCOM_STATUS_NET_ERR = 4,
+  DEXCOM_STATUS_NONE = 5,
+  DEXCOM_STATUS_NO_PLUGIN = 6
+} DexcomStatus;
+
+typedef enum {
+  CGM_LAUNCH_REFRESH_NONE = 0,
+  CGM_LAUNCH_REFRESH_QUIET_PILL = 1,
+  CGM_LAUNCH_REFRESH_OVERLAY = 2
+} CgmLaunchRefreshMode;
 
 #define CGM_THRESHOLD_MIN      40
 #define CGM_THRESHOLD_MAX      400
@@ -75,3 +92,5 @@ void cgm_format_dexcom_value_unit(int value, uint8_t unit, char *out, size_t out
 void cgm_format_dexcom_value(int value, char *out, size_t out_size);
 void cgm_format_threshold_label(int32_t mgdl, uint8_t unit, char *out, size_t out_size);
 void cgm_format_dexcom_age(int timestamp, int now, char *out, size_t out_size);
+CgmLaunchRefreshMode cgm_launch_refresh_mode(int status, bool has_valid_reading,
+                                             int reading_ts, int now_ts, bool bt_connected);
