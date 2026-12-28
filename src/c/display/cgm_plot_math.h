@@ -13,9 +13,12 @@
 #define CGM_WINDOW_STEP_MIN    30
 
 #define CGM_MISSING_VALUE      0xFFFF
-#define CGM_PLOT_Y0            4
-#define CGM_PLOT_H             73
+#define CGM_PLOT_Y0            5
+#define CGM_PLOT_H             60
 #define CGM_PLOT_Y_MAX         (CGM_PLOT_Y0 + CGM_PLOT_H - 1)
+#define CGM_SHARE_MAX_GAP_PX   2
+#define CGM_SHARE_MIN_GAP_PX   3
+#define CGM_Y_LABEL_HALF_OFFSET 5
 #define CGM_FRESH_HOLD_SEC     360
 #define CGM_TREND_MAX_AGE_SEC  600
 
@@ -53,10 +56,36 @@ typedef struct {
   int32_t plot_max;
 } CgmThresholds;
 
+typedef struct {
+  int y_ideals[4];
+  int label_y[4];
+  bool show_tgt_max;
+  bool show_tgt_min;
+  bool share_max;
+  bool share_min;
+  int y_grid_top;
+  int y_grid_bot;
+  bool label_show[4];
+  char labels[4][16];
+} CgmYAxisLayout;
+
 bool cgm_is_valid_bin(uint16_t v);
 int32_t cgm_mgdl_to_mmol10(int32_t mgdl);
 int32_t cgm_mmol10_to_mgdl(int32_t mmol10);
 uint8_t cgm_sanitize_glucose_unit(int unit);
+int32_t cgm_compute_effective_plot_min_unit(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                            int window_bins,
+                                            int32_t plot_min,
+                                            int32_t target_min,
+                                            int32_t plot_max,
+                                            bool dynamic_min,
+                                            uint8_t unit);
+int32_t cgm_compute_effective_plot_min(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                       int window_bins,
+                                       int32_t plot_min,
+                                       int32_t target_min,
+                                       int32_t plot_max,
+                                       bool dynamic_min);
 int32_t cgm_compute_effective_plot_max_unit(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
                                             int window_bins,
                                             int32_t plot_min,
@@ -70,6 +99,15 @@ int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HI
                                        int32_t target_max,
                                        int32_t plot_max,
                                        bool dynamic_max);
+void cgm_compute_y_axis_layout(CgmYAxisLayout *out,
+                               int32_t eff_plot_min,
+                               int32_t target_min,
+                               int32_t target_max,
+                               int32_t eff_plot_max,
+                               int plot_y0,
+                               int plot_h,
+                               int asc16,
+                               uint8_t unit);
 bool cgm_is_off_chart(int val, int32_t plot_min, int32_t plot_max, uint8_t unit);
 bool cgm_thresholds_valid(int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);
 void cgm_thresholds_sanitize(CgmThresholds *out, int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max);

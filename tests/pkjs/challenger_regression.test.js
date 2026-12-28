@@ -421,7 +421,7 @@ test('Regression: ready seeding persists LAST_DEXCOM_STATUS for silent errors an
     LAST_DEXCOM_TS: String(t1),
     LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.AUTH_ERR),
     LAST_WEATHER_FETCH_MS: String(NOW_MS),
-    LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+    LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
   });
   hAuth.emit('ready', {});
   hAuth.clock.advanceBy(hAuth.exports.READY_DEFER_MS);
@@ -462,7 +462,7 @@ test('Regression: ready seeding persists LAST_DEXCOM_STATUS for silent errors an
   const hSetup = createHarness({
     LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.SETUP),
     LAST_WEATHER_FETCH_MS: String(NOW_MS),
-    LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+    LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
   });
   hSetup.emit('ready', {});
   hSetup.clock.advanceBy(hSetup.exports.READY_DEFER_MS);
@@ -603,7 +603,7 @@ test('Regression: stripped settings batch ACK does not overwrite SETTINGS_SYNC_K
     settings: { THEME_MODE: 2 }
   });
   assert.equal(batchBRes.ok, true);
-  const expectedSig = '60,80,180,240|120|2,20,7|0|0';
+  const expectedSig = '60,80,180,240|120|2,20,7|0|0|0';
   assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), expectedSig);
 
   // Batch A weather completes after its settings were stripped -> must keep Batch B's SETTINGS_SYNC_KEY
@@ -809,7 +809,7 @@ test('Regression (Items 3, 4, 6, 7, 10): fail cooldown bypass, getState coalesce
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.AUTH_ERR),
         LAST_DEXCOM_FAIL_MS: String(NOW_MS - 10000),
         LAST_WEATHER_FETCH_MS: String(NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       { enumeratePlugins: () => plugins }
     );
@@ -898,7 +898,7 @@ test('Regression (Items 3, 4, 6, 7, 10): fail cooldown bypass, getState coalesce
         LAST_DEXCOM_TS: String(NOW_SEC - 300),
         LAST_WEATHER_STATUS: 'permission_denied',
         WEATHER_PERMISSION_DENIED_UNTIL_MS: String(NOW_MS - 1000),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       { enumeratePlugins: () => plugins }
     );
@@ -930,7 +930,7 @@ test('Regression (Items 3, 4, 6, 7, 10): fail cooldown bypass, getState coalesce
       {
         WEATHER_UNIT: 'f',
         LAST_WEATHER_FETCH_MS: String(NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       {
         enumeratePlugins: () => plugins,
@@ -1078,7 +1078,7 @@ test('Regression (Post-fix Audit 1): preempted attachSilent/fetchWeather/getStat
         LAST_DEXCOM_TS: String(NOW_SEC - 300),
         LAST_WEATHER_FETCH_MS: String(NOW_MS),
         LAST_WEATHER_STATUS: 'permission_denied',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       { enumeratePlugins: () => plugins }
     );
@@ -1317,7 +1317,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(NOW_MS),
         CGM_PLOT_WINDOW_MIN: '360',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       { enumeratePlugins: () => plugins }
     );
@@ -1331,7 +1331,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
       assert.equal(h.sentMessages.length, 1);
       assert.equal(h.sentMessages[0].CGM_PLOT_WINDOW_MIN, 360);
       assert.equal(h.sentMessages[0].DEXCOM_HISTORY.length, 144);
-      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0|0');
     } finally {
       h.cleanup();
     }
@@ -1349,7 +1349,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
         LAST_WEATHER_FETCH_MS: String(NOW_MS),
         CGM_PLOT_WINDOW_MIN: '360',
         THEME_MODE: '1',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       { enumeratePlugins: () => plugins }
     );
@@ -1372,7 +1372,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
       assert.equal(msg.CGM_PLOT_WINDOW_MIN, 360);
       assert.equal(msg.DEXCOM_HISTORY.length, 144);
       assert.equal(msg.WEATHER_TEMP, 68);
-      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|1,20,7|0|0');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|1,20,7|0|0|0');
     } finally {
       h.cleanup();
     }
@@ -1385,7 +1385,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
         LAST_DEXCOM_TS: String(t1 - 300),
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       { enumeratePlugins: () => plugins }
     );
@@ -1413,7 +1413,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
       assert.equal(h.sentMessages.length, 1);
       assert.equal(h.sentMessages[0].DEXCOM_VALUE, 120);
       assert.equal('CGM_PLOT_WINDOW_MIN' in h.sentMessages[0], false, 'uncached scalar push must hold unsynced window settings');
-      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|0');
 
       // Next unsolicited push arrives at t1 + 300 with history -> adapter builds 1-bin scalar,
       // onUnsolicitedPayload merges buildPayloadForWindow(360) -> full 144B DEXCOM_HISTORY + settings
@@ -1422,7 +1422,7 @@ test('Regression (Post-fix Audit 3): offline plot-window widening backfills DEXC
       assert.equal(h.sentMessages.length, 2);
       assert.equal(h.sentMessages[1].CGM_PLOT_WINDOW_MIN, 360);
       assert.equal(h.sentMessages[1].DEXCOM_HISTORY.length, 144);
-      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0|0');
     } finally {
       h.cleanup();
     }
@@ -1500,7 +1500,7 @@ test('Regression (Post-fix Audit 4): weather permission_denied -> net_err unbloc
         LAST_WEATHER_STATUS: 'permission_denied',
         LAST_WATCH_WEATHER_STATUS: String(WEATHER_STATUS.DISABLED),
         WEATHER_PERMISSION_DENIED_UNTIL_MS: String(NOW_MS + 600000),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       {
         enumeratePlugins: () => plugins,

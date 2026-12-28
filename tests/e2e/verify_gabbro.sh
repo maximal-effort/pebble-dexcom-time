@@ -161,6 +161,37 @@ elif mode == "light_top_label":
     assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
     top_ink = count_color(28, 134, 50, 146, lambda r, g, b: r <= 120 and g <= 120 and b <= 120)
     assert top_ink >= 25, f"Expected visible plot_max top-left Y-axis label in {path}, got {top_ink} ink px"
+elif mode == "light_no_top_label":
+    assert bg_white >= 150, f"Expected light white bg in {path}, got {bg_white}"
+    assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
+    # Check strictly left of x=38 (centered vertical axis border / curve dot)
+    top_ink = count_color(18, 134, 37, 145, lambda r, g, b: r <= 120 and g <= 120 and b <= 120)
+    assert top_ink == 0, f"Expected suppressed plot_max top-left Y-axis label in {path}, got {top_ink} ink px"
+elif mode == "dyn_min_both_in_range":
+    assert bg_white >= 150 and stripe_green >= 500, f"Expected light green stripe in {path}"
+    assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
+    g_top = count_color(56, 138, 218, 142, is_green)
+    g_bot = count_color(56, 197, 218, 201, is_green)
+    assert g_top >= 60, f"Expected green target_max line at top (y=139..140) in {path}, got {g_top}"
+    assert g_bot >= 60, f"Expected green target_min line at bottom (y=198..199) in {path}, got {g_bot}"
+elif mode == "dyn_min_recovery_43_labeled":
+    assert bg_white >= 150 and stripe_green >= 500, f"Expected light green stripe in {path}"
+    assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
+    bot_ink = count_color(16, 192, 41, 206, lambda r, g, b: r <= 120 and g <= 120 and b <= 120)
+    assert bot_ink >= 20, f"Expected visible bottom '40' Y-axis label in {path}, got {bot_ink} ink px"
+elif mode == "dyn_min_mid_dip_73":
+    assert bg_white >= 150, f"Expected light white bg in {path}"
+    assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
+    g_top = count_color(56, 159, 218, 163, is_green)
+    assert g_top >= 60, f"Expected green 180 target line at y=160..161 in {path}, got {g_top}"
+elif mode == "dyn_min_off_low_red":
+    assert bg_white >= 150, f"Expected light white bg in {path}"
+    assert plot_red >= 15, f"Expected off-chart red dots (<plot_min) in {path}, got {plot_red}"
+elif mode == "qv_light_no_red":
+    qv_bg_w = count_color(120, 2, 140, 12, is_white)
+    qv_red = count_color(32, 82, 228, 134, is_red)
+    assert qv_bg_w >= 80, f"Expected light white top margin in {path}, got {qv_bg_w}"
+    assert qv_red == 0, f"Expected zero off-chart red dots in QV {path}, got {qv_red}"
 elif mode == "qv_light_green":
     qv_g = count_color(18, 35, 50, 65, is_green)
     qv_bg_w = count_color(120, 2, 140, 12, is_white)
@@ -232,13 +263,13 @@ elif mode == "dynamic_mid_220":
 elif mode == "dynamic_capped_262":
     assert bg_white >= 150
     assert plot_red >= 15, f"Expected capped red dots (>240) in {path}, got {plot_red}"
-    g_line = count_color(56, 160, 218, 164, is_green)
-    assert g_line >= 60, f"Expected green 180 target line at y=160..163 in {path}, got {g_line}"
+    g_line = count_color(56, 158, 218, 163, is_green)
+    assert g_line >= 60, f"Expected green 180 target line at y=158..162 in {path}, got {g_line}"
 elif mode == "dynamic_off_restored":
     assert bg_white >= 150 and stripe_green >= 500, f"Expected light green stripe in {path}"
     assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
-    g_line = count_color(56, 160, 218, 164, is_green)
-    assert g_line >= 60, f"Expected green 180 target line restored to y=160..163 in {path}, got {g_line}"
+    g_line = count_color(56, 158, 218, 163, is_green)
+    assert g_line >= 60, f"Expected green 180 target line restored to y=158..162 in {path}, got {g_line}"
 
 print(f"[OK] Verified {path} ({len(data)} bytes, mode={mode})")
 PY
@@ -612,8 +643,8 @@ def dark_x_centroid(path):
                 pr = a if (pa<=pb and pa<=pc) else (b if pb<=pc else c2)
                 row[i]=(row[i]+pr)&255
         prev = row
-        # Sample peak around bins 6..13 (y=162..170; green 180 line excluded by dark-pixel test)
-        if 159 <= y <= 170:
+        # Sample peak around bins 6..13 (y=157..163; green 180 line excluded by dark-pixel test)
+        if 157 <= y <= 163:
             for x in range(80, 145):
                 r, g, b = row[x*bpp], row[x*bpp+1], row[x*bpp+2]
                 if r <= 40 and g <= 40 and b <= 40:
@@ -821,7 +852,8 @@ sleep 1
 pebble screenshot --emulator gabbro --no-open "$OUT_DIR/23_mmol_boundary_181_green.png"
 verify_png "$OUT_DIR/23_mmol_boundary_181_green.png" "light_green"
 
-# 24: Regression for target_max=10.1 (182 mg/dL) with dynamic max=12 (216 mg/dL): top "12" label stays visible above "10.1"
+# 24: Under strict zero-nudging alignment, target_max=10.1 (182 mg/dL) with dynamic max=12 (216 mg/dL)
+# has 12px gap (<14px), so top "12" label is cleanly suppressed above "10.1"
 NOW="$(date +%s)"
 HIST_MMOL_10_1=$(encode_history_hex \
   204 198 186 168 148 128 110 94 \
@@ -839,8 +871,132 @@ pebble send-app-message --emulator gabbro --int \
   ${KEY_DEXCOM_VALUE}=142 ${KEY_DEXCOM_TREND}=5 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
   --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_10_1"
 sleep 1
-pebble screenshot --emulator gabbro --no-open "$OUT_DIR/24_mmol_dynamic_10_1_shows_12.png"
-verify_png "$OUT_DIR/24_mmol_dynamic_10_1_shows_12.png" "light_top_label"
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/24_mmol_dynamic_10_1_suppresses_12.png"
+verify_png "$OUT_DIR/24_mmol_dynamic_10_1_suppresses_12.png" "light_no_top_label"
+
+# 24b: Peak bumped to 220 mg/dL -> eff_max=234 (13.0 mmol/L), 17px gap (>=14px), so "13" is visible above "10.1"
+NOW="$(date +%s)"
+HIST_MMOL_10_1_13=$(encode_history_hex \
+  204 198 186 168 148 128 110 94 \
+  80 72 68 70 78 86 92 94 \
+  96 108 134 166 196 220 190 142)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_DEXCOM_VALUE}=142 ${KEY_DEXCOM_TREND}=5 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_MMOL_10_1_13"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/24b_mmol_dynamic_10_1_shows_13.png"
+verify_png "$OUT_DIR/24b_mmol_dynamic_10_1_shows_13.png" "light_top_label"
+
+echo "=== 8b. Scenarios: Dynamic Min Y-Axis (Auto-Scale Min) ==="
+NOW="$(date +%s)"
+HIST_DYN_IN_RANGE=$(encode_history_hex \
+  102 106 112 118 124 130 136 140 \
+  142 140 136 130 124 118 112 106 \
+  100 98 100 104 109 113 116 118)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_WINDOW_MIN}=120 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25a_dyn_min_mgdl_both_in_range.png"
+verify_png "$OUT_DIR/25a_dyn_min_mgdl_both_in_range.png" "dyn_min_both_in_range"
+
+NOW="$(date +%s)"
+HIST_DYN_REC_43=$(encode_history_hex \
+  112 106 98 88 76 64 54 47 \
+  43 44 48 55 64 74 84 92 \
+  98 102 104 105 105 105 105 105)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_PLOT_MIN}=40 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=105 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_REC_43"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25b_dyn_min_mgdl_recovery_43_labeled.png"
+verify_png "$OUT_DIR/25b_dyn_min_mgdl_recovery_43_labeled.png" "dyn_min_recovery_43_labeled"
+
+NOW="$(date +%s)"
+HIST_DYN_DIP_73=$(encode_history_hex \
+  132 128 124 120 116 112 108 104 \
+  100 96 92 88 85 82 80 78 \
+  77 76 75 74 74 73 73 73)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_DEXCOM_VALUE}=73 ${KEY_DEXCOM_TREND}=6 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_DIP_73"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25c_dyn_min_mgdl_mid_dip_73_max_off.png"
+verify_png "$OUT_DIR/25c_dyn_min_mgdl_mid_dip_73_max_off.png" "dyn_min_mid_dip_73"
+
+NOW="$(date +%s)"
+HIST_DYN_OFF_LOW_54=$(encode_history_hex \
+  124 120 116 112 108 104 100 96 \
+  92 88 84 80 76 72 69 66 \
+  63 61 59 58 57 56 55 54)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=54 ${KEY_DEXCOM_TREND}=7 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_OFF_LOW_54"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25d_dyn_min_mgdl_off_chart_low_54_red.png"
+verify_png "$OUT_DIR/25d_dyn_min_mgdl_off_chart_low_54_red.png" "dyn_min_off_low_red"
+
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 ${KEY_CGM_TARGET_MIN}=72 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=117 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25e_dyn_min_mmol_both_in_range.png"
+verify_png "$OUT_DIR/25e_dyn_min_mmol_both_in_range.png" "dyn_min_both_in_range"
+
+NOW="$(date +%s)"
+HIST_DYN_MMOL_34=$(encode_history_hex \
+  112 108 104 99 94 89 84 80 \
+  76 72 69 66 64 62 61 61 \
+  62 62 63 63 63 63 63 63)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=40 ${KEY_CGM_TARGET_MIN}=72 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=63 ${KEY_DEXCOM_TREND}=5 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_MMOL_34"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25f_dyn_min_mmol_dip_3_4.png"
+verify_png "$OUT_DIR/25f_dyn_min_mmol_dip_3_4.png" "light_no_red"
+
+NOW="$(date +%s)"
+HIST_DYN_MMOL_LOW_SENT=$(encode_history_hex \
+  118 112 106 100 94 88 82 76 \
+  70 66 62 58 55 52 49 47 \
+  45 43 42 41 40 39 39 39)
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 ${KEY_CGM_TARGET_MIN}=72 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=39 ${KEY_DEXCOM_TREND}=7 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_MMOL_LOW_SENT"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/25g_dyn_min_mmol_low_sentinel_red.png"
+verify_png "$OUT_DIR/25g_dyn_min_mmol_low_sentinel_red.png" "dyn_min_off_low_red"
+
+# Reset back to mg/dL with dynamic_min/max OFF before baseline QV section
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=0 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
 
 echo "=== 9. Scenarios: Timeline Quick View (Compacted Layout & Recovery) ==="
 pebble emu-time-format --emulator gabbro --format 24h
@@ -929,11 +1085,38 @@ sleep 1
 pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14e_qv_error_setup.png"
 verify_png "$OUT_DIR/14e_qv_error_setup.png" "qv_setup"
 
-# 14c: Recover from QV back to full-screen Light 118 ->
+# 14f: Dynamic Min ON in QV (both in-range, eff=[80,180])
 NOW="$(date +%s)"
 pebble send-app-message --emulator gabbro --int \
   ${KEY_THEME_MODE}=0 \
   ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14f_dyn_min_qv_both_in_range.png"
+verify_png "$OUT_DIR/14f_dyn_min_qv_both_in_range.png" "qv_light_no_red"
+
+# 14g: Dynamic Min ON, Max OFF in QV (60/80/180/340, dip ending 73 SingleDown -> eff=[70,340], share_min==true railroad case)
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=340 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_DEXCOM_VALUE}=73 ${KEY_DEXCOM_TREND}=6 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_DIP_73"
+sleep 1
+pebble screenshot --emulator gabbro --no-open "$OUT_DIR/14g_dyn_min_qv_dip_73_railroad_case.png"
+verify_png "$OUT_DIR/14g_dyn_min_qv_dip_73_railroad_case.png" "qv_light_no_red"
+
+# 14c: Recover from QV back to full-screen Light 118 -> (reset DYNAMIC_MIN=0, DYNAMIC_MAX=0)
+NOW="$(date +%s)"
+pebble send-app-message --emulator gabbro --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=0 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
   ${KEY_CGM_PLOT_MIN}=60 \
   ${KEY_CGM_TARGET_MIN}=80 \
   ${KEY_CGM_TARGET_MAX}=180 \

@@ -1187,7 +1187,7 @@ test('index.js: silent ready seeding sends 0 BLE packets when fresh cache matche
     initialStorage: {
       LAST_DEXCOM_TS: String(cachedTs),
       LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
     }
   });
   t.after(h.cleanup);
@@ -1535,7 +1535,7 @@ test('Dual-unit glucose: index.js allow-list, presets, customized preservation, 
   assert.equal(h.mock.subscriptions.length, subsBefore, 'unit change must trigger zero Dexcom/weather subscriptions');
   const lastMsg1 = h.mock.sentMessages[h.mock.sentMessages.length - 1];
   assert.equal(lastMsg1.CGM_GLUCOSE_UNIT, 1);
-  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '54,72,180,252|120|0,20,7|0|1');
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '54,72,180,252|120|0,20,7|0|1|0');
 
   // Switching back to mgdl when still uncustomized restores 60/80/180/240
   const rMgdl = await h.mock.sendConfigMessage({
@@ -1546,7 +1546,7 @@ test('Dual-unit glucose: index.js allow-list, presets, customized preservation, 
   assert.equal(rMgdl.thresholdsCustomized, false);
   assert.deepEqual(rMgdl.thresholds, { plot_min: 60, target_min: 80, target_max: 180, plot_max: 240 });
   assert.equal(h.mock.sentMessages[h.mock.sentMessages.length - 1].CGM_GLUCOSE_UNIT, 0);
-  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|0');
 
   // Editing a threshold marks customized=true; subsequent unit toggles preserve exact mg/dL thresholds
   const rEdit = await h.mock.sendConfigMessage({
@@ -1638,7 +1638,7 @@ test('Dual-unit glucose: config.html DOM behavior (toggles, presets, canonical p
       ['target-min', '80'], ['target-max', '180'], ['target-msg', ''],
       ['plot-window', '2'], ['plot-window-val', '2 hrs'],
       ['plot-min', '60'], ['plot-max', '240'], ['plot-msg', ''],
-      ['dynamic-max', ''], ['theme-mode', '0'], ['dark-schedule-wrap', ''],
+      ['dynamic-min', ''], ['dynamic-max', ''], ['theme-mode', '0'], ['dark-schedule-wrap', ''],
       ['dark-start', '20'], ['dark-end', '7'], ['weather-unit', 'auto']
     ]) {
       makeEl(id, val);
@@ -1652,6 +1652,7 @@ test('Dual-unit glucose: config.html DOM behavior (toggles, presets, canonical p
       targetMax: initialStateReply.targetMax !== undefined ? initialStateReply.targetMax : 180,
       plotMax: initialStateReply.plotMax !== undefined ? initialStateReply.plotMax : 240,
       plotWindowHr: 2,
+      plotDynamicMin: false,
       plotDynamicMax: false,
       themeMode: 0,
       themeDarkStart: 20,
@@ -2146,7 +2147,7 @@ test('Round 3 regressions: weatherUnit clears in-memory cooldown, single NET_ERR
         WEATHER_UNIT: 'f',
         LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
         LAST_WEATHER_FETCH_MS: '0',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2200,7 +2201,7 @@ test('Round 3 regressions: weatherUnit clears in-memory cooldown, single NET_ERR
         LAST_WEATHER_FETCH_MS: '0',
         CGM_TARGET_MIN: '75',
         CGM_TARGET_MAX: '175',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2210,7 +2211,7 @@ test('Round 3 regressions: weatherUnit clears in-memory cooldown, single NET_ERR
       const r1Ts = BASE_NOW_SEC - 20;
       gSub.onData(makeGlucoseEnvelope({ readingTs: r1Ts, value: 120, includeHistory: true }));
       // Reset sync key so sig_A is unsynced on the next unsolicited glucose push
-      h.storage.setItem('LAST_SYNCED_SETTINGS_V2', '60,80,180,240|120|0,20,7|0|0');
+      h.storage.setItem('LAST_SYNCED_SETTINGS_V2', '60,80,180,240|120|0,20,7|0|0|0');
 
       // Newer reading triggers unsolicited glucose + unsynced sig_A + piggybacked weather
       h.clock.advanceBy(300 * 1000);
@@ -2730,7 +2731,7 @@ test('Sync delay fix (C5, H1, M3): runReadyFetch catch-up parity for stale OK/NE
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: '0',
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2766,7 +2767,7 @@ test('Sync delay fix (C5, H1, M3): runReadyFetch catch-up parity for stale OK/NE
         LAST_DEXCOM_TS: String(staleTs),
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2790,7 +2791,7 @@ test('Sync delay fix (C5, H1, M3): runReadyFetch catch-up parity for stale OK/NE
         LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NONE),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2813,7 +2814,7 @@ test('Sync delay fix (C5, H1, M3): runReadyFetch catch-up parity for stale OK/NE
       initialStorage: {
         LAST_DEXCOM_TS: String(freshTs),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2841,7 +2842,7 @@ test('Sync delay fix (C2, H3, M2): inDexcomFailCooldown + stale launch waits for
       LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
       LAST_DEXCOM_FAIL_MS: String(origFailMs),
       LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
     },
     enumeratePlugins: () => {
       enumCalls += 1;
@@ -2896,7 +2897,7 @@ test('Sync delay fix (H6): appmessage REQUEST_DATA preempting windowUnsynced run
       LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
       LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
       CGM_PLOT_WINDOW_MIN: '360',
-      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
     }
   });
   t.after(h.cleanup);
@@ -2915,14 +2916,14 @@ test('Sync delay fix (H6): appmessage REQUEST_DATA preempting windowUnsynced run
 
   // Preempted runReadyFetch must NOT have flushed bare settings or updated SETTINGS_SYNC_KEY
   assert.equal(h.mock.sentMessages.length, 0, 'preempted windowUnsynced runReadyFetch must not flush bare settings');
-  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|0');
 
   // Once REQUEST_DATA completes with full 6h history, SETTINGS_SYNC_KEY commits cleanly
   reqSub.onData(makeGlucoseEnvelope({ readingTs: staleTs + 300, value: 129, includeHistory: true }));
   assert.equal(h.mock.sentMessages.length, 1);
   assert.equal(h.mock.sentMessages[0].CGM_PLOT_WINDOW_MIN, 360);
   assert.equal(h.mock.sentMessages[0].DEXCOM_HISTORY.length, 144);
-  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0');
+  assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|360|0,20,7|0|0|0');
 });
 
 test('Sync delay fix (H7): onUnsolicitedPayload delivers stale (>=360s) and error-recovery catch-up glucose immediately without waiting on due weather', (t) => {
@@ -2934,7 +2935,7 @@ test('Sync delay fix (H7): onUnsolicitedPayload delivers stale (>=360s) and erro
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -2982,7 +2983,7 @@ test('Sync delay fix (H7): onUnsolicitedPayload delivers stale (>=360s) and erro
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3019,7 +3020,7 @@ test('Sync delay fix (H7): onUnsolicitedPayload delivers stale (>=360s) and erro
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3057,7 +3058,7 @@ test('Review fix #1: REQUEST_DATA preserves in-flight weather and unsent piggyba
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: '0',
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3090,7 +3091,7 @@ test('Review fix #1: REQUEST_DATA preserves in-flight weather and unsent piggyba
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: '0',
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3122,7 +3123,7 @@ test('Review fix #1: REQUEST_DATA preserves in-flight weather and unsent piggyba
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3160,7 +3161,7 @@ test('Review fix #1: REQUEST_DATA preserves in-flight weather and unsent piggyba
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         WEATHER_UNIT: 'f',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3200,7 +3201,7 @@ test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         CGM_PLOT_WINDOW_MIN: '360',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3225,7 +3226,7 @@ test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET
         LAST_WEATHER_FETCH_MS: '0',
         WEATHER_UNIT: 'f',
         CGM_PLOT_WINDOW_MIN: '360',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3260,7 +3261,7 @@ test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET
         LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3283,7 +3284,7 @@ test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET
         LAST_DEXCOM_TS: String(BASE_NOW_SEC - 20),
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3293,11 +3294,11 @@ test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET
       gSub.onError({ code: 'TIMEOUT' });
       const res1 = await upd1Promise;
       assert.equal(res1.ok, true);
-      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|0');
 
       const res2 = await h.mock.sendConfigMessage({ type: 'updateSettings', settings: { THEME_MODE: 1 } });
       assert.equal(res2.ok, true);
-      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|1,20,7|0|0', 'non-window updateSettings must keep held window 120');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|1,20,7|0|0|0', 'non-window updateSettings must keep held window 120');
     } finally {
       h.cleanup();
     }
@@ -3312,7 +3313,7 @@ test('Review fix #3: windowUnsynced keeps old window in SETTINGS_SYNC_KEY on NET
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
         CGM_PLOT_WINDOW_MIN: '360',
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3342,7 +3343,7 @@ test('Review fix #4: !watchNeedsReply fail cooldown guards async enumeratePlugin
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
         LAST_DEXCOM_FAIL_MS: String(BASE_NOW_MS - 30000),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       enumeratePlugins: () => new Promise((resolve) => { resolveEnum = resolve; })
     });
@@ -3373,7 +3374,7 @@ test('Review fix #4: !watchNeedsReply fail cooldown guards async enumeratePlugin
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
         LAST_DEXCOM_FAIL_MS: String(failMs),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       }
     });
     try {
@@ -3402,7 +3403,7 @@ test('Review fix #4: !watchNeedsReply fail cooldown guards async enumeratePlugin
         LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
         LAST_DEXCOM_FAIL_MS: String(BASE_NOW_MS - 30000),
         LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
-        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
       },
       enumeratePlugins: () => {
         enumCalls += 1;
@@ -3480,7 +3481,7 @@ test('Review fix #7: onUnsolicitedPayload falls back to stored LAST_DEXCOM_STATU
       LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
       LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
       WEATHER_UNIT: 'f',
-      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0'
+      LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
     }
   });
   try {
@@ -3518,4 +3519,298 @@ test('Review fix #7: onUnsolicitedPayload falls back to stored LAST_DEXCOM_STATU
     glucoseMod.GlucosePluginAdapter.prototype._dispatchToConsumer = origAdapt;
     h.cleanup();
   }
+});
+
+test('Auto-Scale Min (CGM_PLOT_DYNAMIC_MIN): defaults, coercion, persistence, getState, zero fetches, upgrade resync, and heldSig preservation', async () => {
+  const index = require(INDEX_PATH);
+  // 1) Defaults, coercion, persistence, settingsSignature (6 fields), settingsToAppMessage
+  assert.equal(index.DEFAULT_PLOT_DYNAMIC_MIN, false);
+  const sEmpty = createStorage();
+  assert.equal(index.loadStoredPlotDynamicMin(sEmpty), false);
+
+  const cases = [
+    [true, true, '1'],
+    [false, false, '0'],
+    [1, true, '1'],
+    [0, false, '0'],
+    ['true', true, '1'],
+    ['false', false, '0'],
+    ['1', true, '1'],
+    ['0', false, '0'],
+    ['  TRUE  ', true, '1'],
+    ['  0  ', false, '0'],
+    ['invalid', false, '0'], // falls back to previous value (false)
+    ['1', true, '1'],
+    ['invalid', true, '1'],  // falls back to previous value (true)
+    [null, true, '1']        // falls back to previous value (true)
+  ];
+  let expectedPrev = false;
+  const sCoerce = createStorage();
+  for (const [input, expected, stored] of cases) {
+    const out = index.processClaySettings({ CGM_PLOT_DYNAMIC_MIN: input }, sCoerce);
+    assert.equal(out.plotDynamicMin, expected, `input=${JSON.stringify(input)} prev=${expectedPrev}`);
+    assert.equal(out.appMessage.CGM_PLOT_DYNAMIC_MIN, expected ? 1 : 0);
+    assert.equal(sCoerce.getItem('CGM_PLOT_DYNAMIC_MIN'), stored);
+    assert.equal(index.loadStoredPlotDynamicMin(sCoerce), expected);
+    expectedPrev = expected;
+  }
+
+  const sigOff = index.settingsSignature(index.DEFAULT_THRESHOLDS, 120, index.DEFAULT_THEME_CONFIG, false, 'mgdl', false);
+  const sigOn = index.settingsSignature(index.DEFAULT_THRESHOLDS, 120, index.DEFAULT_THEME_CONFIG, false, 'mgdl', true);
+  assert.equal(sigOff, '60,80,180,240|120|0,20,7|0|0|0');
+  assert.equal(sigOn, '60,80,180,240|120|0,20,7|0|0|1');
+  assert.equal(sigOff.split('|')[1], '120');
+  assert.equal(sigOn.split('|')[5], '1');
+  assert.equal(index.settingsToAppMessage(index.DEFAULT_THRESHOLDS, 120, index.DEFAULT_THEME_CONFIG, false, 'mgdl', true).CGM_PLOT_DYNAMIC_MIN, 1);
+  assert.equal(index.settingsToAppMessage(index.DEFAULT_THRESHOLDS, 120, index.DEFAULT_THEME_CONFIG, true, 'mmol', false).CGM_PLOT_DYNAMIC_MIN, 0);
+
+  // 2) Live PKJS: getState, updateSettings allow-list acceptance, zero Dexcom/weather fetches on toggle
+  const freshTs = BASE_NOW_SEC - 20;
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|0'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      const st0 = await h.mock.sendConfigMessage({ type: 'getState' });
+      assert.equal(st0.ok, true);
+      assert.equal(st0.settings.plotDynamicMin, false);
+
+      const subsBefore = h.mock.subscriptions.length;
+      const rOn = await h.mock.sendConfigMessage({
+        type: 'updateSettings',
+        settings: { CGM_PLOT_DYNAMIC_MIN: true }
+      });
+      assert.equal(rOn.ok, true);
+      assert.equal(rOn.synced, true);
+      assert.equal(h.mock.subscriptions.length, subsBefore, 'toggling CGM_PLOT_DYNAMIC_MIN must trigger zero Dexcom/weather fetches');
+      assert.equal(h.storage.getItem('CGM_PLOT_DYNAMIC_MIN'), '1');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|1');
+      assert.equal(h.mock.sentMessages[h.mock.sentMessages.length - 1].CGM_PLOT_DYNAMIC_MIN, 1);
+
+      const st1 = await h.mock.sendConfigMessage({ type: 'getState' });
+      assert.equal(st1.settings.plotDynamicMin, true);
+
+      const rOff = await h.mock.sendConfigMessage({
+        type: 'updateSettings',
+        settings: { CGM_PLOT_DYNAMIC_MIN: false }
+      });
+      assert.equal(rOff.ok, true);
+      assert.equal(h.mock.subscriptions.length, subsBefore, 'toggling CGM_PLOT_DYNAMIC_MIN off must trigger zero Dexcom/weather fetches');
+      assert.equal(h.storage.getItem('CGM_PLOT_DYNAMIC_MIN'), '0');
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|0');
+      assert.equal(h.mock.sentMessages[h.mock.sentMessages.length - 1].CGM_PLOT_DYNAMIC_MIN, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3) 5-field -> 6-field V4->V5 upgrade resync sends CGM_PLOT_DYNAMIC_MIN: 0 once
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(freshTs),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.OK),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0' // legacy 5-field signature
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      assert.equal(h.mock.sentMessages.length, 1, '5-field stored sig must trigger one-time V4->V5 settings resync');
+      assert.equal(h.mock.sentMessages[0].CGM_PLOT_DYNAMIC_MIN, 0);
+      assert.equal(h.storage.getItem('LAST_SYNCED_SETTINGS_V2'), '60,80,180,240|120|0,20,7|0|0|0');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4) heldSig preservation during fail-cooldown window widening when dynamicMin === true
+  {
+    const h = createIndexHarness({
+      initialStorage: {
+        LAST_DEXCOM_TS: String(BASE_NOW_SEC - 400),
+        LAST_DEXCOM_STATUS: String(DEXCOM_STATUS.NET_ERR),
+        LAST_DEXCOM_FAIL_MS: String(BASE_NOW_MS - 30000),
+        LAST_WEATHER_FETCH_MS: String(BASE_NOW_MS),
+        CGM_PLOT_WINDOW_MIN: '360',
+        CGM_PLOT_DYNAMIC_MIN: '1',
+        LAST_SYNCED_SETTINGS_V2: '60,80,180,240|120|0,20,7|0|0|1'
+      }
+    });
+    try {
+      h.mock.emit('ready', {});
+      h.clock.advanceBy(h.exports.READY_DEFER_MS);
+      assert.equal(h.mock.sentMessages.length, 1);
+      assert.equal(h.mock.sentMessages[0].DEXCOM_STATUS, DEXCOM_STATUS.NET_ERR);
+      assert.equal(h.mock.sentMessages[0].CGM_PLOT_DYNAMIC_MIN, 1);
+      const synced = h.storage.getItem('LAST_SYNCED_SETTINGS_V2');
+      assert.equal(synced, '60,80,180,240|120|0,20,7|0|0|1', 'heldSig must hold window 120 and preserve dynamicMin=1');
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Auto-Scale Min: config.html DOM hydration, toggle dispatch, pre-hydration disable, and copy invariants', async () => {
+  const vm = require('node:vm');
+  const html = fs.readFileSync(CONFIG_HTML_PATH, 'utf8');
+  assert.ok(html.includes('Sets reading colors and graph auto-scale.'));
+  assert.ok(!html.includes('(no alerts)'));
+  assert.ok(html.includes('Auto-Scale Min'));
+  assert.ok(html.includes('Zooms bottom to Target Low; expands down to Min for lows.'));
+  assert.ok(html.includes('Auto-Scale Max'));
+  assert.ok(html.includes('Zooms top to Target High; expands up to Max for highs.'));
+  assert.ok(html.indexOf('for="dynamic-min"') < html.indexOf('for="dynamic-max"'), 'Auto-Scale Min must appear above Auto-Scale Max');
+  assert.ok(!/[\u2013\u2014]/.test(html), 'config.html must contain zero em-dashes or en-dashes');
+
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch);
+
+  const elements = new Map();
+  const sentMessages = [];
+  let timers = [];
+  let nextTimerId = 1;
+  let resolveGetState = null;
+
+  function makeEl(id, initialValue = '') {
+    const attrs = new Map();
+    const listeners = new Map();
+    const children = [];
+    const el = {
+      id,
+      value: initialValue,
+      checked: false,
+      disabled: false,
+      className: '',
+      textContent: '',
+      children,
+      get firstChild() { return children.length ? children[0] : null; },
+      appendChild(child) { children.push(child); return child; },
+      removeChild(child) {
+        const idx = children.indexOf(child);
+        if (idx !== -1) children.splice(idx, 1);
+        return child;
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatch(ev, extra = {}) {
+        const fns = listeners.get(ev) || [];
+        const eventObj = { preventDefault() {}, ...extra };
+        for (const fn of fns) fn(eventObj);
+      }
+    };
+    elements.set(id, el);
+    return el;
+  }
+
+  for (const [id, val] of [
+    ['status-banner', ''], ['status-banner-text', ''], ['sources-list', ''],
+    ['plugins-compat-note', ''], ['unit-mgdl', ''], ['unit-mmol', ''],
+    ['sec-target', 'Target Range (mg/dL)'], ['plot-range-heading', 'Graph Range (mg/dL)'],
+    ['target-min', '80'], ['target-max', '180'], ['target-msg', ''],
+    ['plot-window', '2'], ['plot-window-val', '2 hrs'],
+    ['plot-min', '60'], ['plot-max', '240'], ['plot-msg', ''],
+    ['dynamic-min', ''], ['dynamic-max', ''], ['theme-mode', '0'], ['dark-schedule-wrap', ''],
+    ['dark-start', '20'], ['dark-end', '7'], ['weather-unit', 'auto']
+  ]) {
+    makeEl(id, val);
+  }
+
+  const pebble = {
+    sendMessage(target, msg) {
+      sentMessages.push(msg);
+      if (msg.type === 'getState') {
+        return new Promise((resolve) => { resolveGetState = resolve; });
+      }
+      return Promise.resolve({ ok: true, synced: true });
+    },
+    addEventListener() {}
+  };
+
+  const sandbox = {
+    document: {
+      hidden: false,
+      getElementById(id) { return elements.get(id) || null; },
+      createElement(tag) { return makeEl(`__tmp_${tag}_${Math.random()}`); },
+      createTextNode(text) { return { textContent: String(text) }; },
+      addEventListener() {}
+    },
+    window: { Pebble: pebble, addEventListener() {} },
+    Pebble: pebble,
+    setTimeout(fn) {
+      const id = nextTimerId++;
+      timers.push({ id, fn });
+      return id;
+    },
+    clearTimeout(id) {
+      timers = timers.filter((t) => t.id !== id);
+    },
+    Promise, Number, String, Boolean, Math, Array, Object, RegExp, Error, isFinite, parseInt
+  };
+
+  vm.runInNewContext(scriptMatch[1], sandbox);
+  const dynMinEl = elements.get('dynamic-min');
+  assert.equal(dynMinEl.disabled, true, 'dynamic-min must be disabled before hydration');
+
+  // Change before hydration must not dispatch updateSettings
+  dynMinEl.checked = true;
+  dynMinEl.dispatch('change');
+  assert.equal(sentMessages.filter((m) => m.type === 'updateSettings').length, 0);
+
+  // Hydrate with plotDynamicMin: true
+  resolveGetState({
+    ok: true,
+    settings: {
+      glucoseUnit: 'mgdl',
+      thresholdsCustomized: false,
+      plotMin: 60,
+      targetMin: 80,
+      targetMax: 180,
+      plotMax: 240,
+      plotWindowHr: 2,
+      plotDynamicMin: true,
+      plotDynamicMax: false,
+      themeMode: 0,
+      themeDarkStart: 20,
+      themeDarkEnd: 7,
+      weatherUnit: 'auto'
+    },
+    dataSources: {
+      pluginsSupported: true,
+      dexcomPluginInstalled: true,
+      glucoseProviders: [{ name: DEXCOM_PLUGIN_NAME }],
+      weatherProviders: [{ name: 'Weather' }],
+      glucoseProviderName: DEXCOM_PLUGIN_NAME,
+      weatherProviderName: 'Weather',
+      glucoseStatus: 'ok',
+      weatherStatus: 'ok'
+    }
+  });
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(dynMinEl.disabled, false, 'dynamic-min must be enabled after hydration');
+  assert.equal(dynMinEl.checked, true, 'dynamic-min must hydrate from plotDynamicMin=true');
+
+  // Toggle off -> dispatches CGM_PLOT_DYNAMIC_MIN: false
+  dynMinEl.checked = false;
+  dynMinEl.dispatch('change');
+  const timersCopy = timers.slice();
+  timers = [];
+  for (const t of timersCopy) t.fn();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  const upd1 = sentMessages.filter((m) => m.type === 'updateSettings').pop();
+  assert.ok(upd1);
+  assert.equal(upd1.settings.CGM_PLOT_DYNAMIC_MIN, false);
+  assert.equal(upd1.settings.CGM_PLOT_DYNAMIC_MAX, false);
 });

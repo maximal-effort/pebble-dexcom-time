@@ -12,6 +12,7 @@
 #define CGM_CONFIG_V2_MAGIC          0x54485232u
 #define CGM_CONFIG_V3_MAGIC          0x54485233u
 #define CGM_CONFIG_V4_MAGIC          0x54485234u
+#define CGM_CONFIG_V5_MAGIC          0x54485235u
 #define DEXCOM_CACHE_MAGIC           0x44584333u
 #define DEXCOM_HERO_TTL_SEC          3600   // 1h hero reading & trend arrow TTL
 #define DEXCOM_PLOT_TTL_SEC          21600  // 6h max plot window TTL
@@ -63,10 +64,21 @@ typedef struct {
   uint8_t reserved[2];
 } CgmConfigV4;
 
+typedef struct {
+  uint32_t magic;
+  CgmThresholds thresholds;
+  int32_t window_min;
+  uint8_t dynamic_max;
+  uint8_t glucose_unit;
+  uint8_t dynamic_min;
+  uint8_t reserved[1];
+} CgmConfigV5;
+
 _Static_assert(sizeof(CgmConfigV2) == 24, "Unexpected CgmConfigV2 size");
 _Static_assert(sizeof(CgmConfigV3) == 28, "Unexpected CgmConfigV3 size");
 _Static_assert(sizeof(CgmConfigV4) == 28, "Unexpected CgmConfigV4 size");
-_Static_assert(sizeof(CgmConfigV4) <= 256, "CgmConfigV4 exceeds Pebble 256B persist limit");
+_Static_assert(sizeof(CgmConfigV5) == 28, "Unexpected CgmConfigV5 size");
+_Static_assert(sizeof(CgmConfigV5) <= 256, "CgmConfigV5 exceeds Pebble 256B persist limit");
 
 typedef struct {
   uint32_t magic;
@@ -110,7 +122,9 @@ static CgmThresholds s_thresholds = {
 static int s_window_min = CGM_DEFAULT_WINDOW_MIN;
 static int s_window_bins = CGM_DEFAULT_WINDOW_MIN / 5;
 static bool s_dynamic_max = false;
+static bool s_dynamic_min = false;
 static uint8_t s_glucose_unit = CGM_UNIT_MGDL;
+static int32_t s_effective_plot_min = CGM_DEFAULT_PLOT_MIN;
 static int32_t s_effective_plot_max = CGM_DEFAULT_PLOT_MAX;
 static int s_dexcom_y0 = 0;
 static int s_plot_y0 = LAYOUT_PLOT_Y0;
@@ -158,13 +172,15 @@ static uint8_t s_wm_arrow_scale_pct = 100;
 
 // Cached plot coordinates & labels (computed outside update_proc)
 static int s_y_ideals[4];
-static char s_thresh_labels[4][8];
+static char s_thresh_labels[4][16];
 static AaFont *s_y_label_font[4];
 static bool s_y_label_show[4];
 static bool s_show_tgt_max = true;
 static bool s_show_tgt_min = true;
 static bool s_share_max = false;
+static bool s_share_min = false;
 static int s_y_grid_top = LAYOUT_PLOT_Y0;
+static int s_y_grid_bot = LAYOUT_PLOT_Y0 + LAYOUT_PLOT_H - 1;
 static int16_t s_y_label_x[4];
 static int16_t s_y_label_y[4];
 static int16_t s_y_label_w[4];
@@ -235,13 +251,14 @@ static void launch_refresh_timer_cb(void *ctx) {
 }
 
 static void persist_cgm_config(void) {
-  CgmConfigV4 cfg = {
-    .magic = CGM_CONFIG_V4_MAGIC,
+  CgmConfigV5 cfg = {
+    .magic = CGM_CONFIG_V5_MAGIC,
     .thresholds = s_thresholds,
     .window_min = (int32_t)s_window_min,
     .dynamic_max = s_dynamic_max ? 1u : 0u,
     .glucose_unit = s_glucose_unit,
-    .reserved = { 0, 0 }
+    .dynamic_min = s_dynamic_min ? 1u : 0u,
+    .reserved = { 0 }
   };
   persist_write_data(PERSIST_KEY_CGM_CONFIG_V2, &cfg, sizeof(cfg));
 }
@@ -325,90 +342,33 @@ static void recompute_bin_x(void) {
 }
 
 static void recompute_plot_thresholds(void) {
-  const int32_t vals[4] = {
-    s_effective_plot_max,
-    s_thresholds.target_max,
-    s_thresholds.target_min,
-    s_thresholds.plot_min
-  };
-  for (int i = 0; i < 4; i++) {
-    s_y_ideals[i] = cgm_map_y((int)vals[i], s_thresholds.plot_min, s_effective_plot_max, s_plot_y0, s_plot_h);
-    cgm_format_threshold_label(vals[i], s_glucose_unit, s_thresh_labels[i], sizeof(s_thresh_labels[i]));
-  }
-
   AaFont *f16 = app_font_rubik_16();
   AaFont *f16_med = app_font_rubik_16_med();
   int asc16 = f16 ? aa_font_get_ascent(f16) : 12;
-  int y_plot_max = s_y_ideals[0];
-  int y_tgt_max  = s_y_ideals[1];
-  int y_tgt_min  = s_y_ideals[2];
-  int y_plot_min = s_y_ideals[3];
-  s_show_tgt_max = (s_thresholds.target_max >= s_thresholds.plot_min) &&
-                   (s_thresholds.target_max <= s_effective_plot_max);
-  s_show_tgt_min = (s_thresholds.target_min >= s_thresholds.plot_min) &&
-                   (s_thresholds.target_min <= s_effective_plot_max);
-  bool share_max_tgt_max = s_show_tgt_max &&
-                           ((s_effective_plot_max == s_thresholds.target_max) ||
-                            ((y_tgt_max - y_plot_max) < 2) ||
-                            (strcmp(s_thresh_labels[0], s_thresh_labels[1]) == 0));
-  bool share_max_tgt_min = s_show_tgt_min &&
-                           ((s_effective_plot_max == s_thresholds.target_min) ||
-                            ((y_tgt_min - y_plot_max) < 2) ||
-                            (strcmp(s_thresh_labels[0], s_thresh_labels[2]) == 0));
-  s_share_max = share_max_tgt_max || share_max_tgt_min;
-  s_y_grid_top = share_max_tgt_max ? y_tgt_max : (share_max_tgt_min ? y_tgt_min : y_plot_max);
 
-  int x_label_y = y_plot_min - (asc16 / 2);
-  int max_y_bottom = x_label_y - asc16 - 2;
-  if (max_y_bottom < 0) max_y_bottom = 0;
+  CgmYAxisLayout yl;
+  cgm_compute_y_axis_layout(&yl,
+                            s_effective_plot_min,
+                            s_thresholds.target_min,
+                            s_thresholds.target_max,
+                            s_effective_plot_max,
+                            s_plot_y0,
+                            s_plot_h,
+                            asc16,
+                            s_glucose_unit);
 
-  // Place visible target labels first with strict top-to-bottom ordering (never overlap or invert)
-  int ly1 = y_tgt_max - (asc16 / 2);
-  int ly2 = y_tgt_min - (asc16 / 2);
-  if (ly1 < 0) ly1 = 0;
-  if (ly1 > max_y_bottom) ly1 = max_y_bottom;
-  if (ly2 < 0) ly2 = 0;
-  if (ly2 > max_y_bottom) ly2 = max_y_bottom;
-  bool dedup_tgt = s_show_tgt_max && s_show_tgt_min &&
-                   (strcmp(s_thresh_labels[1], s_thresh_labels[2]) == 0);
-  if (s_show_tgt_max && s_show_tgt_min && !dedup_tgt && (ly2 - ly1) < (asc16 + 2)) {
-    ly1 = ly2 - (asc16 + 2);
-    if (ly1 < 0) {
-      ly1 = 0;
-      ly2 = asc16 + 2;
-      if (ly2 > max_y_bottom) ly2 = max_y_bottom;
-    }
+  for (int i = 0; i < 4; i++) {
+    s_y_ideals[i] = yl.y_ideals[i];
+    s_y_label_y[i] = (int16_t)yl.label_y[i];
+    s_y_label_show[i] = yl.label_show[i];
+    memcpy(s_thresh_labels[i], yl.labels[i], sizeof(s_thresh_labels[i]));
   }
-
-  // Only show outer plot_max label when post-clamp position has clean gap above the highest visible target label
-  int ly0 = y_plot_max - (asc16 / 2);
-  if (ly0 < 0) ly0 = 0;
-  int min_below_max = ly0 + asc16 + 2;
-  if (!s_share_max) {
-    if (s_show_tgt_max && (ly1 - ly0) < (asc16 + 2) && y_tgt_max >= (ly0 + asc16)) {
-      bool room_for_tgt_min = !(s_show_tgt_min && !dedup_tgt) || ((ly2 - min_below_max) >= (asc16 + 2));
-      if (min_below_max <= max_y_bottom && room_for_tgt_min) {
-        ly1 = min_below_max;
-      }
-    } else if (!s_show_tgt_max && s_show_tgt_min && (ly2 - ly0) < (asc16 + 2) && y_tgt_min >= (ly0 + asc16)) {
-      if (min_below_max <= max_y_bottom) {
-        ly2 = min_below_max;
-      }
-    }
-  }
-  if (s_share_max) {
-    s_y_label_show[0] = false;
-  } else if (s_show_tgt_max) {
-    s_y_label_show[0] = (ly1 - ly0) >= (asc16 + 2);
-  } else if (s_show_tgt_min) {
-    s_y_label_show[0] = (ly2 - ly0) >= (asc16 + 2);
-  } else {
-    s_y_label_show[0] = true;
-  }
-  s_y_label_show[1] = s_show_tgt_max;
-  s_y_label_show[2] = s_show_tgt_min && !dedup_tgt;
-  // Suppress plot_min label so it never collides with the left X-axis time label at the bottom-left corner
-  s_y_label_show[3] = false;
+  s_show_tgt_max = yl.show_tgt_max;
+  s_show_tgt_min = yl.show_tgt_min;
+  s_share_max = yl.share_max;
+  s_share_min = yl.share_min;
+  s_y_grid_top = yl.y_grid_top;
+  s_y_grid_bot = yl.y_grid_bot;
 
   bool use_outside = (s_glucose_unit == CGM_UNIT_MMOL);
   if (use_outside) {
@@ -428,7 +388,6 @@ static void recompute_plot_thresholds(void) {
     recompute_bin_x();
   }
 
-  const int ys[4] = { ly0, ly1, ly2, 0 };
   int y_axis_cx = s_plot_x0 + 1;
   int max_right = s_plot_x0;
   for (int i = 0; i < 4; i++) {
@@ -443,7 +402,7 @@ static void recompute_plot_thresholds(void) {
     int tx = s_use_outside_y ? (s_plot_x0 - 3 - tw) : (y_axis_cx - tw / 2);
 
 #if defined(PBL_ROUND)
-    int bottom_sy = s_dexcom_y0 + ys[i] + asc16;
+    int bottom_sy = s_dexcom_y0 + (int)s_y_label_y[i] + asc16;
     int dy = bottom_sy - 130;
     int sq = 126 * 126 - dy * dy;
     int dx = (sq > 0) ? isqrt_int(sq) : 0;
@@ -454,7 +413,6 @@ static void recompute_plot_thresholds(void) {
 #endif
 
     s_y_label_x[i] = (int16_t)tx;
-    s_y_label_y[i] = (int16_t)ys[i];
     s_y_label_w[i] = (int16_t)tw;
     if (tx + tw > max_right) {
       max_right = tx + tw;
@@ -468,6 +426,10 @@ static void recompute_plot_thresholds(void) {
 static void recompute_plot_points(int now) {
   if (!is_plot_cache_fresh(now)) {
     s_last_shift_bins = -1;
+    s_effective_plot_min = cgm_compute_effective_plot_min_unit(
+      NULL, s_window_bins, s_thresholds.plot_min, s_thresholds.target_min, s_thresholds.plot_max,
+      s_dynamic_min, s_glucose_unit
+    );
     s_effective_plot_max = cgm_compute_effective_plot_max_unit(
       NULL, s_window_bins, s_thresholds.plot_min, s_thresholds.target_max, s_thresholds.plot_max,
       s_dynamic_max, s_glucose_unit
@@ -485,6 +447,10 @@ static void recompute_plot_points(int now) {
   uint16_t shifted[CGM_MAX_HISTORY_LEN];
   s_last_shift_bins = cgm_shift_history_display(s_history, s_history_anchor_ts, s_timestamp, now, shifted);
 
+  s_effective_plot_min = cgm_compute_effective_plot_min_unit(
+    shifted, s_window_bins, s_thresholds.plot_min, s_thresholds.target_min, s_thresholds.plot_max,
+    s_dynamic_min, s_glucose_unit
+  );
   s_effective_plot_max = cgm_compute_effective_plot_max_unit(
     shifted, s_window_bins, s_thresholds.plot_min, s_thresholds.target_max, s_thresholds.plot_max,
     s_dynamic_max, s_glucose_unit
@@ -497,7 +463,7 @@ static void recompute_plot_points(int now) {
     uint16_t v = shifted[start_idx + i];
     if (cgm_is_valid_bin(v)) {
       int iv = (int)v;
-      s_cached_y[i] = (int16_t)cgm_map_y(iv, s_thresholds.plot_min, s_effective_plot_max, s_plot_y0, s_plot_h);
+      s_cached_y[i] = (int16_t)cgm_map_y(iv, s_effective_plot_min, s_effective_plot_max, s_plot_y0, s_plot_h);
       // Red strictly when off the configured Y-axis (< plot_min or > plot_max)
       s_cached_off_chart[i] = cgm_is_off_chart(iv, s_thresholds.plot_min, s_thresholds.plot_max, s_glucose_unit) ? 1 : 0;
       any_pt = true;
@@ -603,7 +569,6 @@ static void update_hero_layout(int now) {
     AaFont *f16 = app_font_rubik_16();
     int asc16 = f16 ? aa_font_get_ascent(f16) : 12;
     int plot_y_max = s_plot_y0 + s_plot_h - 1;
-    int x_label_y = plot_y_max - (asc16 / 2);
 
     bool is_double = (s_wm_arrow_trend == 1 || s_wm_arrow_trend == 7);
     int base_arrow_w = is_double ? LAYOUT_HERO_BASE_ARROW_DBL : LAYOUT_HERO_BASE_ARROW_SGL;
@@ -613,7 +578,7 @@ static void update_hero_layout(int now) {
     int avail_wm_w = safe_wm_right - safe_wm_left;
 
     // 3-tier ladder (hero_large -> 52 -> 44) with proportional arrow scaling
-    int max_wm_h = x_label_y - 2 - s_plot_y0;
+    int max_wm_h = (s_plot_h > 2) ? (s_plot_h - 2) : 0;
     AaFont *chosen = NULL;
     uint8_t chosen_scale = LAYOUT_HERO_LG_SCALE;
     if (s_value > 39 && s_value < 401) {
@@ -675,7 +640,7 @@ static void update_hero_layout(int now) {
       if (wm_x + total_w > safe_wm_right) wm_x = safe_wm_right - total_w;
       if (wm_x < safe_wm_left) wm_x = safe_wm_left;
       int wm_y = s_plot_y0 + (s_plot_h - asc) / 2;
-      if (wm_y + asc > x_label_y - 2) wm_y = x_label_y - 2 - asc;
+      if (wm_y + asc > plot_y_max) wm_y = plot_y_max - asc;
       if (wm_y < 0) wm_y = 0;
 
       s_wm_w = bw;
@@ -691,7 +656,7 @@ static void update_hero_layout(int now) {
         int ax = s_plot_x0 + s_plot_w - aw - 7;
         int y_ref = s_show_tgt_min ? s_y_ideals[2] : plot_y_max;
         int ay = y_ref - asc16 - 4;
-        int max_ay = x_label_y - 3 - asc16;
+        int max_ay = plot_y_max - 2 - asc16;
         if (ay > max_ay) ay = max_ay;
         if (ay < s_plot_y0 + 2) ay = s_plot_y0 + 2;
 
@@ -715,12 +680,7 @@ static void update_hero_layout(int now) {
                          (p_t < s_wm_arrow_cy + arrow_half_h) && (p_b > s_wm_arrow_cy - arrow_half_h);
 
         if (hit_text || hit_arrow) {
-          int min_shifted_wm_y =
-#if defined(PBL_PLATFORM_EMERY)
-            s_plot_y0 + 4;
-#else
-            s_is_compact ? (s_plot_y0 + 4) : s_plot_y0;
-#endif
+          int min_shifted_wm_y = s_plot_y0 + 3;
           // Option A: shift watermark text cleanly above pill (e.g. HIGH ↑↑ + NO BT at default bounds)
           int shifted_wm_y = p_t - 2 - asc;
           if (shifted_wm_y >= min_shifted_wm_y && !hit_arrow) {
@@ -729,8 +689,8 @@ static void update_hero_layout(int now) {
           } else {
             // Option B: tuck pill neatly below target_min line only if it stays clear of watermark/arrow
             int arrow_cy_center = s_wm_y + asc / 2;
-            int ay_below = s_show_tgt_min ? (y_ref + 3) : (x_label_y + 1);
-            bool below_fits = (ay_below + asc16 + 1 <= x_label_y - 2);
+            int ay_below = s_show_tgt_min ? (y_ref + 3) : max_ay;
+            bool below_fits = (ay_below + asc16 + 1 <= plot_y_max - 1);
             bool below_hits_text = (p_l < s_wm_x + s_wm_w + 2) && (p_r > s_wm_x - 2) &&
                                    (ay_below - 1 < s_wm_y + asc + 1) && (ay_below + asc16 + 1 > s_wm_y - 1);
             bool below_hits_arrow = s_wm_has_arrow &&
@@ -741,8 +701,8 @@ static void update_hero_layout(int now) {
               ay = ay_below;
               s_wm_arrow_cy = arrow_cy_center;
             } else {
-              // Option C: bottom-right slot clear of X-axis labels; nudge watermark up if space allows
-              int ay_bot = x_label_y - 3 - asc16;
+              // Option C: bottom-right slot inside plot interior; nudge watermark up or step down f52 -> f44
+              int ay_bot = max_ay;
 #if defined(PBL_PLATFORM_EMERY)
               if (s_show_tgt_min && (y_ref - asc16 - 2) < ay_bot) {
                 ay_bot = y_ref - asc16 - 2;
@@ -762,38 +722,42 @@ static void update_hero_layout(int now) {
                   s_wm_y = shifted_bot_wm_y;
                   s_wm_arrow_cy = s_wm_y + asc / 2;
                 } else {
-#if defined(PBL_PLATFORM_EMERY)
-                  bool allow_f44_fallback = true;
-#else
-                  bool allow_f44_fallback = s_is_compact;
-#endif
-                  if (allow_f44_fallback) {
-                    // Fallback: step down to f44 so reading/arrow stay cleanly above age pill and top dots
-                    AaFont *f44 = app_font_rubik_44();
-                    if (f44 && s_wm_font != f44) {
-                      s_wm_font = f44;
-                      s_wm_arrow_scale_pct = LAYOUT_HERO_SM_SCALE;
-                      int aw44 = s_wm_has_arrow ? ((base_arrow_w * LAYOUT_HERO_SM_SCALE + 50) / 100) : 0;
-                      int bw44 = aa_font_measure_width(f44, s_hero_text);
-                      int asc44 = aa_font_get_ascent(f44);
-                      int gap44 = s_wm_has_arrow ? ((bw44 + 6 + aw44 <= avail_wm_w - 4) ? 6 : 4) : 0;
-                      int total44 = bw44 + gap44 + aw44;
-                      int wm_x44 = s_plot_x0 + (s_plot_w - total44) / 2;
-                      if (wm_x44 < safe_wm_left) wm_x44 = safe_wm_left;
-                      if (wm_x44 + total44 > safe_wm_right) wm_x44 = safe_wm_right - total44;
-                      if (wm_x44 < safe_wm_left) wm_x44 = safe_wm_left;
-                      int wm_y44 = (ay_bot - 1) - 2 - asc44;
-                      if (wm_y44 < min_shifted_wm_y) {
-                        wm_y44 = (s_plot_y0 + 3 <= (ay_bot - 1) - 2 - asc44) ? (s_plot_y0 + 3) : s_plot_y0;
-                      }
-                      s_wm_w = bw44;
-                      s_wm_x = wm_x44;
-                      s_wm_y = wm_y44;
-                      s_wm_arrow_cx = wm_x44 + bw44 + gap44 + aw44 / 2;
-                      s_wm_arrow_cy = wm_y44 + asc44 / 2;
-                    } else {
-                      s_wm_arrow_cy = s_wm_y + asc / 2;
+                  // Step down f_lg -> f52 -> f44 so reading/arrow stay cleanly above age pill and top dots
+                  AaFont *f44 = app_font_rubik_44();
+                  AaFont *step_font = NULL;
+                  uint8_t step_scale = LAYOUT_HERO_SM_SCALE;
+                  if (f52 && s_wm_font != f52 && s_wm_font != f44) {
+                    int asc52 = aa_font_get_ascent(f52);
+                    if ((ay_bot - 1) - 2 - asc52 >= min_shifted_wm_y) {
+                      step_font = f52;
+                      step_scale = LAYOUT_HERO_MD_SCALE;
                     }
+                  }
+                  if (!step_font && f44 && s_wm_font != f44) {
+                    step_font = f44;
+                    step_scale = LAYOUT_HERO_SM_SCALE;
+                  }
+                  if (step_font) {
+                    s_wm_font = step_font;
+                    s_wm_arrow_scale_pct = step_scale;
+                    int aw_s = s_wm_has_arrow ? ((base_arrow_w * step_scale + 50) / 100) : 0;
+                    int bw_s = aa_font_measure_width(step_font, s_hero_text);
+                    int asc_s = aa_font_get_ascent(step_font);
+                    int gap_s = s_wm_has_arrow ? ((bw_s + 6 + aw_s <= avail_wm_w - 4) ? 6 : 4) : 0;
+                    int total_s = bw_s + gap_s + aw_s;
+                    int wm_x_s = s_plot_x0 + (s_plot_w - total_s) / 2;
+                    if (wm_x_s < safe_wm_left) wm_x_s = safe_wm_left;
+                    if (wm_x_s + total_s > safe_wm_right) wm_x_s = safe_wm_right - total_s;
+                    if (wm_x_s < safe_wm_left) wm_x_s = safe_wm_left;
+                    int wm_y_s = (ay_bot - 1) - 2 - asc_s;
+                    if (wm_y_s < min_shifted_wm_y) {
+                      wm_y_s = (s_plot_y0 + 3 <= (ay_bot - 1) - 2 - asc_s) ? (s_plot_y0 + 3) : s_plot_y0;
+                    }
+                    s_wm_w = bw_s;
+                    s_wm_x = wm_x_s;
+                    s_wm_y = wm_y_s;
+                    s_wm_arrow_cx = wm_x_s + bw_s + gap_s + aw_s / 2;
+                    s_wm_arrow_cy = wm_y_s + asc_s / 2;
                   } else {
                     s_wm_arrow_cy = s_wm_y + asc / 2;
                   }
@@ -842,8 +806,7 @@ static void fb_stamp_dot_2x2(GBitmap *fb, GRect fb_bounds, GRect clip, int x, in
 }
 
 static void fb_stamp_hline_dots(GBitmap *fb, GRect fb_bounds, GRect clip, int ox, int oy,
-                                int x_left, int x_right, int y, uint8_t color_argb,
-                                bool has_f16, int lx, int lw, int mx, int mw) {
+                                int x_left, int x_right, int y, uint8_t color_argb) {
   int clip_x0 = clip.origin.x;
   int clip_x1 = clip.origin.x + clip.size.w - 1;
   int clip_y0 = (clip.origin.y > 0) ? clip.origin.y : 0;
@@ -859,10 +822,6 @@ static void fb_stamp_hline_dots(GBitmap *fb, GRect fb_bounds, GRect clip, int ox
     int x_lo = (rinfo.min_x > clip_x0) ? rinfo.min_x : clip_x0;
     int x_hi = (rinfo.max_x < clip_x1) ? rinfo.max_x : clip_x1;
     for (int x = x_left; x <= x_right; x += 4) {
-      if (has_f16) {
-        if ((x + 1 >= lx - 4) && (x <= lx + lw + 3)) continue;
-        if ((x + 1 >= mx - 4) && (x <= mx + mw + 3)) continue;
-      }
       int px = ox + x;
       if (px >= x_lo && px <= x_hi) {
         rinfo.data[px] = color_argb;
@@ -874,11 +833,9 @@ static void fb_stamp_hline_dots(GBitmap *fb, GRect fb_bounds, GRect clip, int ox
   }
 }
 
-static void draw_dotted_grid_fb(GContext *ctx, const Layer *layer, bool share_max,
-                                int y_plot_max, int y_plot_min, int y_grid_top,
-                                int x_left, int x_mid, int x_right,
-                                int lx, int lw, int mx, int mw, int xy,
-                                bool has_f16, GColor color) {
+static void draw_dotted_grid_fb(GContext *ctx, const Layer *layer, bool share_max, bool share_min,
+                                int y_plot_max, int y_plot_min, int y_grid_top, int y_grid_bot,
+                                int x_left, int x_mid, int x_right, GColor color) {
   GBitmap *fb = graphics_capture_frame_buffer(ctx);
   if (!fb) {
     return;
@@ -890,13 +847,13 @@ static void draw_dotted_grid_fb(GContext *ctx, const Layer *layer, bool share_ma
   uint8_t col_argb = (uint8_t)(color.argb | 0xC0u);
 
   if (!share_max) {
-    fb_stamp_hline_dots(fb, fb_bounds, clip, ox, oy, x_left, x_right, y_plot_max, col_argb, false, 0, 0, 0, 0);
+    fb_stamp_hline_dots(fb, fb_bounds, clip, ox, oy, x_left, x_right, y_plot_max, col_argb);
   }
-  fb_stamp_hline_dots(fb, fb_bounds, clip, ox, oy, x_left, x_right, y_plot_min, col_argb, has_f16, lx, lw, mx, mw);
-  for (int y = y_grid_top; y <= xy - 2; y += 4) {
+  if (!share_min) {
+    fb_stamp_hline_dots(fb, fb_bounds, clip, ox, oy, x_left, x_right, y_plot_min, col_argb);
+  }
+  for (int y = y_grid_top; y <= y_grid_bot; y += 4) {
     fb_stamp_dot_2x2(fb, fb_bounds, clip, ox + x_left, oy + y, col_argb);
-  }
-  for (int y = y_grid_top; y <= y_plot_min; y += 4) {
     fb_stamp_dot_2x2(fb, fb_bounds, clip, ox + x_mid, oy + y, col_argb);
     fb_stamp_dot_2x2(fb, fb_bounds, clip, ox + x_right, oy + y, col_argb);
   }
@@ -983,96 +940,108 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
   int x_left  = s_plot_x0;
   int x_mid   = s_plot_x0 + (s_plot_w - 1) / 2;
   int x_right = s_plot_x0 + s_plot_w - 1;
-  int xy = y_plot_min - (asc16 / 2);
+  int xy = y_plot_min + 8;
   int lw = (int)s_x_left_w;
   int mw = (int)s_x_mid_w;
   int lx = s_plot_x0 - 2;
+#if defined(PBL_ROUND)
+  {
+    int bottom_sy = s_dexcom_y0 + xy + asc16;
+    int dy = bottom_sy - 130;
+    int sq = 126 * 126 - dy * dy;
+    int dx = (sq > 0) ? isqrt_int(sq) : 0;
+    int min_safe_x = 130 - dx;
+    if (lx < min_safe_x) lx = min_safe_x;
+  }
+#endif
   int mx = x_mid + 1 - mw / 2;
 
-  // 1. True background: giant watermark BG + stocky arrow (behind all grid/target/curve elements)
-  if (s_hero_showing_reading && s_wm_font) {
-    int asc = aa_font_get_ascent(s_wm_font);
-    aa_font_draw_text_solid(ctx, layer, s_wm_font, s_hero_text,
-                            GRect(s_wm_x, s_wm_y, s_wm_w + 4, asc + 4),
-                            GTextAlignmentLeft, t->wm_color, t->bg);
-    if (s_wm_has_arrow) {
-      draw_stocky_arrow(ctx, s_wm_arrow_cx, s_wm_arrow_cy, s_wm_arrow_trend, t->wm_color, s_wm_arrow_scale_pct);
-    }
-  }
-
-  // 2. Uniform neutral gray 2x2 dotted gridlines on top of watermark (single FB capture)
-  draw_dotted_grid_fb(ctx, layer, s_share_max, y_plot_max, y_plot_min, s_y_grid_top,
-                      x_left, x_mid, x_right, lx, lw, mx, mw, xy, f16 != NULL, t->grid_color);
-
-  // 3. Continuous solid 2px green target lines on top of watermark & grid (only when in view)
-  graphics_context_set_fill_color(ctx, t->target_line);
-  if (s_show_tgt_max) {
-    graphics_fill_rect(ctx, GRect(s_plot_x0, y_tgt_max, s_plot_w, 2), 0, GCornerNone);
-  }
-  if (s_show_tgt_min) {
-    graphics_fill_rect(ctx, GRect(s_plot_x0, y_tgt_min, s_plot_w, 2), 0, GCornerNone);
-  }
-
-  // 4. Thin 2px curve + r=2 dots; red strictly when outside configured Y-axis bounds
-  if (!s_hide_curve_for_overlay) {
-    GColor line_col = t->curve_ink;
-    GColor dot_in   = t->curve_ink;
-    GColor dot_off  = t->alert;
-
-    graphics_context_set_stroke_width(ctx, 2);
-    graphics_context_set_stroke_color(ctx, line_col);
-    for (int i = 1; i < s_window_bins; i++) {
-      if (s_cached_y[i - 1] >= 0 && s_cached_y[i] >= 0) {
-        graphics_draw_line(ctx,
-                           GPoint((int)s_bin_x[i - 1], (int)s_cached_y[i - 1]),
-                           GPoint((int)s_bin_x[i], (int)s_cached_y[i]));
+  if (s_plot_h >= 2) {
+    // 1. True background: giant watermark BG + stocky arrow (behind all grid/target/curve elements)
+    if (s_hero_showing_reading && s_wm_font) {
+      int asc = aa_font_get_ascent(s_wm_font);
+      aa_font_draw_text_solid(ctx, layer, s_wm_font, s_hero_text,
+                              GRect(s_wm_x, s_wm_y, s_wm_w + 4, asc + 4),
+                              GTextAlignmentLeft, t->wm_color, t->bg);
+      if (s_wm_has_arrow) {
+        draw_stocky_arrow(ctx, s_wm_arrow_cx, s_wm_arrow_cy, s_wm_arrow_trend, t->wm_color, s_wm_arrow_scale_pct);
       }
     }
 
-    for (int i = 0; i < s_window_bins; i++) {
-      if (s_cached_y[i] < 0) continue;
-      graphics_context_set_fill_color(ctx, s_cached_off_chart[i] ? dot_off : dot_in);
-      graphics_fill_circle(ctx, GPoint((int)s_bin_x[i], (int)s_cached_y[i]), 2);
+    // 2. Uniform neutral gray 2x2 dotted gridlines on top of watermark (single FB capture)
+    draw_dotted_grid_fb(ctx, layer, s_share_max, s_share_min, y_plot_max, y_plot_min,
+                        s_y_grid_top, s_y_grid_bot, x_left, x_mid, x_right, t->grid_color);
+
+    // 3. Continuous solid 2px green target lines on top of watermark & grid (only when in view)
+    graphics_context_set_fill_color(ctx, t->target_line);
+    if (s_show_tgt_max) {
+      graphics_fill_rect(ctx, GRect(s_plot_x0, y_tgt_max, s_plot_w, 2), 0, GCornerNone);
+    }
+    if (s_show_tgt_min) {
+      graphics_fill_rect(ctx, GRect(s_plot_x0, y_tgt_min, s_plot_w, 2), 0, GCornerNone);
     }
 
-    if (s_cached_live_beacon) {
-      int last_i = s_window_bins - 1;
-      int lx_b = (int)s_bin_x[last_i];
-      int ly_b = (int)s_cached_y[last_i];
-      graphics_context_set_fill_color(ctx, s_cached_off_chart[last_i] ? dot_off : dot_in);
-      graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 3);
+    // 4. Thin 2px curve + r=2 dots; red strictly when outside configured Y-axis bounds
+    if (!s_hide_curve_for_overlay) {
+      GColor line_col = t->curve_ink;
+      GColor dot_in   = t->curve_ink;
+      GColor dot_off  = t->alert;
+
+      graphics_context_set_stroke_width(ctx, 2);
+      graphics_context_set_stroke_color(ctx, line_col);
+      for (int i = 1; i < s_window_bins; i++) {
+        if (s_cached_y[i - 1] >= 0 && s_cached_y[i] >= 0) {
+          graphics_draw_line(ctx,
+                             GPoint((int)s_bin_x[i - 1], (int)s_cached_y[i - 1]),
+                             GPoint((int)s_bin_x[i], (int)s_cached_y[i]));
+        }
+      }
+
+      for (int i = 0; i < s_window_bins; i++) {
+        if (s_cached_y[i] < 0) continue;
+        graphics_context_set_fill_color(ctx, s_cached_off_chart[i] ? dot_off : dot_in);
+        graphics_fill_circle(ctx, GPoint((int)s_bin_x[i], (int)s_cached_y[i]), 2);
+      }
+
+      if (s_cached_live_beacon) {
+        int last_i = s_window_bins - 1;
+        int lx_b = (int)s_bin_x[last_i];
+        int ly_b = (int)s_cached_y[last_i];
+        graphics_context_set_fill_color(ctx, s_cached_off_chart[last_i] ? dot_off : dot_in);
+        graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 3);
+        graphics_context_set_fill_color(ctx, t->bg);
+        graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 1);
+      }
+    }
+
+    // 5 & 6. Y-axis & X-axis labels batched under a single FB capture/release
+    if (f16) {
       graphics_context_set_fill_color(ctx, t->bg);
-      graphics_fill_circle(ctx, GPoint(lx_b, ly_b), 1);
-    }
-  }
-
-  // 5 & 6. Y-axis & X-axis labels batched under a single FB capture/release
-  if (f16) {
-    graphics_context_set_fill_color(ctx, t->bg);
-    for (int i = 0; i < 4; i++) {
-      if (!s_y_label_show[i]) continue;
-      graphics_fill_rect(ctx, GRect((int)s_y_label_x[i] - 1, (int)s_y_label_y[i] - 1,
-                                    (int)s_y_label_w[i] + 2, asc16 + 2), 0, GCornerNone);
-    }
-    GBitmap *fb = graphics_capture_frame_buffer(ctx);
-    if (fb) {
-      GRect fb_bounds = gbitmap_get_bounds(fb);
       for (int i = 0; i < 4; i++) {
         if (!s_y_label_show[i]) continue;
-        AaFont *lf = s_y_label_font[i] ? s_y_label_font[i] : f16;
-        aa_font_draw_text_fb_solid(fb, fb_bounds, layer, lf, s_thresh_labels[i],
-                                   GRect((int)s_y_label_x[i], (int)s_y_label_y[i], (int)s_y_label_w[i] + 2, asc16 + 2),
-                                   GTextAlignmentLeft, t->ink_secondary, t->bg);
+        graphics_fill_rect(ctx, GRect((int)s_y_label_x[i] - 1, (int)s_y_label_y[i] - 1,
+                                      (int)s_y_label_w[i] + 2, asc16 + 2), 0, GCornerNone);
       }
+      GBitmap *fb = graphics_capture_frame_buffer(ctx);
+      if (fb) {
+        GRect fb_bounds = gbitmap_get_bounds(fb);
+        for (int i = 0; i < 4; i++) {
+          if (!s_y_label_show[i]) continue;
+          AaFont *lf = s_y_label_font[i] ? s_y_label_font[i] : f16;
+          aa_font_draw_text_fb_solid(fb, fb_bounds, layer, lf, s_thresh_labels[i],
+                                     GRect((int)s_y_label_x[i], (int)s_y_label_y[i], (int)s_y_label_w[i] + 2, asc16 + 2),
+                                     GTextAlignmentLeft, t->ink_secondary, t->bg);
+        }
 
-      // X-axis labels vertically centered on bottom X-axis (-2h, -1h; NO "0")
-      aa_font_draw_text_halo_fb(fb, fb_bounds, layer, f16, s_x_left,
-                                GRect(lx, xy, lw + 2, asc16 + 2),
-                                GTextAlignmentLeft, t->ink_secondary, t->bg);
-      aa_font_draw_text_halo_fb(fb, fb_bounds, layer, f16, s_x_mid,
-                                GRect(mx, xy, mw + 2, asc16 + 2),
-                                GTextAlignmentLeft, t->ink_secondary, t->bg);
-      graphics_release_frame_buffer(ctx, fb);
+        // X-axis labels below bottom X-axis (-2h, -1h; NO "0")
+        aa_font_draw_text_halo_fb(fb, fb_bounds, layer, f16, s_x_left,
+                                  GRect(lx, xy, lw + 2, asc16 + 2),
+                                  GTextAlignmentLeft, t->ink_secondary, t->bg);
+        aa_font_draw_text_halo_fb(fb, fb_bounds, layer, f16, s_x_mid,
+                                  GRect(mx, xy, mw + 2, asc16 + 2),
+                                  GTextAlignmentLeft, t->ink_secondary, t->bg);
+        graphics_release_frame_buffer(ctx, fb);
+      }
     }
   }
 
@@ -1121,7 +1090,7 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
   }
 
   // 8. Stale elapsed age (>= 6m) or NO BT red pill (or muted SYNC... during launch refresh)
-  if (s_hero_showing_reading && s_age_text[0] != '\0' && s_age_w > 0 && f16) {
+  if (s_plot_h >= 2 && s_hero_showing_reading && s_age_text[0] != '\0' && s_age_w > 0 && f16) {
     int ax = (int)s_age_x;
     int ay = (int)s_age_y;
     int aw = (int)s_age_w;
@@ -1137,22 +1106,33 @@ static void dexcom_update_proc(Layer *layer, GContext *ctx) {
 
 static void restore_persisted_state(int now) {
   union {
+    CgmConfigV5 v5;
     CgmConfigV4 v4;
     CgmConfigV3 v3;
     CgmConfigV2 v2;
   } cfg_buf;
-  int cfg_bytes = persist_read_data(PERSIST_KEY_CGM_CONFIG_V2, &cfg_buf, sizeof(cfg_buf.v4));
-  if (cfg_bytes == (int)sizeof(CgmConfigV4) && cfg_buf.v4.magic == CGM_CONFIG_V4_MAGIC) {
+  int cfg_bytes = persist_read_data(PERSIST_KEY_CGM_CONFIG_V2, &cfg_buf, sizeof(cfg_buf.v5));
+  if (cfg_bytes == (int)sizeof(CgmConfigV5) && cfg_buf.v5.magic == CGM_CONFIG_V5_MAGIC) {
+    cgm_thresholds_sanitize(&s_thresholds, cfg_buf.v5.thresholds.plot_min, cfg_buf.v5.thresholds.target_min,
+                            cfg_buf.v5.thresholds.target_max, cfg_buf.v5.thresholds.plot_max);
+    s_window_min = cgm_sanitize_window_min((int)cfg_buf.v5.window_min);
+    s_dynamic_max = (cfg_buf.v5.dynamic_max != 0);
+    s_dynamic_min = (cfg_buf.v5.dynamic_min != 0);
+    s_glucose_unit = cgm_sanitize_glucose_unit((int)cfg_buf.v5.glucose_unit);
+  } else if (cfg_bytes == (int)sizeof(CgmConfigV4) && cfg_buf.v4.magic == CGM_CONFIG_V4_MAGIC) {
     cgm_thresholds_sanitize(&s_thresholds, cfg_buf.v4.thresholds.plot_min, cfg_buf.v4.thresholds.target_min,
                             cfg_buf.v4.thresholds.target_max, cfg_buf.v4.thresholds.plot_max);
     s_window_min = cgm_sanitize_window_min((int)cfg_buf.v4.window_min);
     s_dynamic_max = (cfg_buf.v4.dynamic_max != 0);
+    s_dynamic_min = false;
     s_glucose_unit = cgm_sanitize_glucose_unit((int)cfg_buf.v4.glucose_unit);
+    persist_cgm_config();
   } else if (cfg_bytes == (int)sizeof(CgmConfigV3) && cfg_buf.v3.magic == CGM_CONFIG_V3_MAGIC) {
     cgm_thresholds_sanitize(&s_thresholds, cfg_buf.v3.thresholds.plot_min, cfg_buf.v3.thresholds.target_min,
                             cfg_buf.v3.thresholds.target_max, cfg_buf.v3.thresholds.plot_max);
     s_window_min = cgm_sanitize_window_min((int)cfg_buf.v3.window_min);
     s_dynamic_max = (cfg_buf.v3.dynamic_max != 0);
+    s_dynamic_min = false;
     s_glucose_unit = CGM_UNIT_MGDL;
     persist_cgm_config();
   } else if (cfg_bytes == (int)sizeof(CgmConfigV2) && cfg_buf.v2.magic == CGM_CONFIG_V2_MAGIC) {
@@ -1160,6 +1140,7 @@ static void restore_persisted_state(int now) {
                             cfg_buf.v2.thresholds.target_max, cfg_buf.v2.thresholds.plot_max);
     s_window_min = cgm_sanitize_window_min((int)cfg_buf.v2.window_min);
     s_dynamic_max = false;
+    s_dynamic_min = false;
     s_glucose_unit = CGM_UNIT_MGDL;
     persist_cgm_config();
   } else {
@@ -1177,6 +1158,7 @@ static void restore_persisted_state(int now) {
     }
     s_window_min = CGM_DEFAULT_WINDOW_MIN;
     s_dynamic_max = false;
+    s_dynamic_min = false;
     s_glucose_unit = CGM_UNIT_MGDL;
     persist_cgm_config();
   }
@@ -1236,6 +1218,7 @@ void dexcom_layer_init(Layer *window_layer) {
   s_age_pill_muted = false;
   s_wm_font = NULL;
   s_dynamic_max = false;
+  s_dynamic_min = false;
   s_glucose_unit = CGM_UNIT_MGDL;
   s_dexcom_y0 = LAYOUT_DEXCOM_FRAME.origin.y;
   s_plot_y0 = LAYOUT_PLOT_Y0;
@@ -1248,10 +1231,13 @@ void dexcom_layer_init(Layer *window_layer) {
   s_plot_x0 = s_plot_x0_centered;
   s_plot_w = s_plot_w_centered;
   s_use_outside_y = false;
+  s_share_min = false;
+  s_y_grid_bot = LAYOUT_PLOT_Y0 + LAYOUT_PLOT_H - 1;
   s_wm_arrow_scale_pct = LAYOUT_HERO_LG_SCALE;
   for (int i = 0; i < 4; i++) {
     s_y_label_font[i] = NULL;
   }
+  s_effective_plot_min = CGM_DEFAULT_PLOT_MIN;
   s_effective_plot_max = CGM_DEFAULT_PLOT_MAX;
 
   int now = (int)time(NULL);
@@ -1384,10 +1370,12 @@ bool dexcom_layer_update_data_ex(int value, int trend, int timestamp, const uint
 
 void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max,
                                bool has_win, int window_min, bool has_dyn, bool dynamic_max,
+                               bool has_dyn_min, bool dynamic_min,
                                bool has_unit, uint8_t glucose_unit) {
   bool changed_thresh = false;
   bool changed_win = false;
   bool changed_dyn = false;
+  bool changed_dyn_min = false;
   bool changed_unit = false;
 
   if (has_thresh && cgm_thresholds_valid(plot_min, target_min, target_max, plot_max)) {
@@ -1413,6 +1401,10 @@ void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target
     s_dynamic_max = dynamic_max;
     changed_dyn = true;
   }
+  if (has_dyn_min && s_dynamic_min != dynamic_min) {
+    s_dynamic_min = dynamic_min;
+    changed_dyn_min = true;
+  }
   if (has_unit) {
     uint8_t sanitized_unit = cgm_sanitize_glucose_unit((int)glucose_unit);
     if (s_glucose_unit != sanitized_unit) {
@@ -1421,7 +1413,7 @@ void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target
     }
   }
 
-  if (!changed_thresh && !changed_win && !changed_dyn && !changed_unit) {
+  if (!changed_thresh && !changed_win && !changed_dyn && !changed_dyn_min && !changed_unit) {
     return;
   }
 
@@ -1437,19 +1429,23 @@ void dexcom_layer_apply_config(bool has_thresh, int32_t plot_min, int32_t target
 }
 
 void dexcom_layer_set_thresholds(int32_t plot_min, int32_t target_min, int32_t target_max, int32_t plot_max) {
-  dexcom_layer_apply_config(true, plot_min, target_min, target_max, plot_max, false, 0, false, false, false, 0);
+  dexcom_layer_apply_config(true, plot_min, target_min, target_max, plot_max, false, 0, false, false, false, false, false, 0);
 }
 
 void dexcom_layer_set_window_min(int window_min) {
-  dexcom_layer_apply_config(false, 0, 0, 0, 0, true, window_min, false, false, false, 0);
+  dexcom_layer_apply_config(false, 0, 0, 0, 0, true, window_min, false, false, false, false, false, 0);
 }
 
 void dexcom_layer_set_dynamic_max(bool enabled) {
-  dexcom_layer_apply_config(false, 0, 0, 0, 0, false, 0, true, enabled, false, 0);
+  dexcom_layer_apply_config(false, 0, 0, 0, 0, false, 0, true, enabled, false, false, false, 0);
+}
+
+void dexcom_layer_set_dynamic_min(bool enabled) {
+  dexcom_layer_apply_config(false, 0, 0, 0, 0, false, 0, false, false, true, enabled, false, 0);
 }
 
 void dexcom_layer_set_glucose_unit(uint8_t unit) {
-  dexcom_layer_apply_config(false, 0, 0, 0, 0, false, 0, false, false, true, unit);
+  dexcom_layer_apply_config(false, 0, 0, 0, 0, false, 0, false, false, false, false, true, unit);
 }
 
 void dexcom_layer_set_status(int status) {

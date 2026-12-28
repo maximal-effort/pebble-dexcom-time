@@ -207,23 +207,50 @@ elif mode == "dynamic_in_range":
 elif mode == "dynamic_mid_200":
     assert bg_white >= 60
     assert plot_red == 0, f"Expected peak 200 NOT capped/red in {path}, got {plot_red}"
-    g_line = count_color(30, 132, 190, 137, is_green)
-    assert g_line >= 50, f"Expected green 180 target line at y=132..136 in {path}, got {g_line}"
+    g_line = count_color(30, 130, 190, 134, is_green)
+    assert g_line >= 50, f"Expected green 180 target line at y=130..133 in {path}, got {g_line}"
 elif mode == "dynamic_mid_220":
     assert bg_white >= 60
     assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
-    g_line = count_color(30, 138, 190, 144, is_green)
-    assert g_line >= 50, f"Expected green 180 target line at y=138..143 in {path}, got {g_line}"
+    g_line = count_color(30, 136, 190, 140, is_green)
+    assert g_line >= 50, f"Expected green 180 target line at y=136..139 in {path}, got {g_line}"
 elif mode == "dynamic_capped_262":
     assert bg_white >= 60
     assert plot_red >= 12, f"Expected capped red dots (>240) in {path}, got {plot_red}"
-    g_line = count_color(30, 144, 190, 150, is_green)
-    assert g_line >= 50, f"Expected green 180 target line at y=144..149 in {path}, got {g_line}"
+    g_line = count_color(30, 141, 190, 146, is_green)
+    assert g_line >= 50, f"Expected green 180 target line at y=141..145 in {path}, got {g_line}"
 elif mode == "dynamic_off_restored":
     assert bg_white >= 60 and stripe_green >= 350, f"Expected light green stripe in {path}"
     assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
-    g_line = count_color(30, 144, 190, 150, is_green)
-    assert g_line >= 50, f"Expected green 180 target line restored to y=144..149 in {path}, got {g_line}"
+    g_line = count_color(30, 141, 190, 146, is_green)
+    assert g_line >= 50, f"Expected green 180 target line restored to y=141..145 in {path}, got {g_line}"
+elif mode == "dyn_min_both_in_range":
+    assert bg_white >= 60 and stripe_green >= 350, f"Expected light green stripe in {path}"
+    assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
+    g_top = count_color(30, 122, 190, 126, is_green)
+    g_bot = count_color(30, 180, 190, 184, is_green)
+    assert g_top >= 50, f"Expected green target_max line at top (y=123..124) in {path}, got {g_top}"
+    assert g_bot >= 50, f"Expected green target_min line at bottom (y=181..182) in {path}, got {g_bot}"
+elif mode == "dyn_min_recovery_43_labeled":
+    assert bg_white >= 60 and stripe_green >= 350, f"Expected light green stripe in {path}"
+    assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
+    bot_ink = count_color(2, 175, 25, 190, lambda r, g, b: r <= 120 and g <= 120 and b <= 120)
+    assert bot_ink >= 20, f"Expected visible bottom '40' Y-axis label in {path}, got {bot_ink} ink px"
+elif mode == "dyn_min_mid_dip_73":
+    assert bg_white >= 60, f"Expected light white bg in {path}"
+    assert plot_red == 0, f"Expected zero red dots in {path}, got {plot_red}"
+    g_top = count_color(30, 142, 190, 146, is_green)
+    assert g_top >= 50, f"Expected green 180 target line at y=143..144 in {path}, got {g_top}"
+elif mode == "dyn_min_off_low_red":
+    assert bg_white >= 60, f"Expected light white bg in {path}"
+    assert plot_red >= 12, f"Expected off-chart red dots (<plot_min) in {path}, got {plot_red}"
+elif mode == "qv_light_no_red":
+    assert bg_white >= 60, f"Expected light white top bg in QV {path}, got {bg_white}"
+    ys_g = find_stripe_y(is_green)
+    ys_r = find_stripe_y(is_red)
+    assert len(ys_g) >= 30 or len(ys_r) >= 30, f"Expected non-empty green/red stripe band in QV {path}, got g={len(ys_g)}, r={len(ys_r)}"
+    qv_red = count_color(20, 80, 195, 165, is_red)
+    assert qv_red == 0, f"Expected zero off-chart red dots in QV {path}, got {qv_red}"
 elif mode == "light_no_red":
     assert bg_white >= 60, f"Expected light white bg in {path}, got {bg_white}"
     assert plot_red == 0, f"Expected zero off-chart red pixels in {path}, got {plot_red}"
@@ -675,11 +702,114 @@ sleep 1
 pebble screenshot --emulator emery --no-open "$OUT_DIR/11e_mmol_int_high_dblup.png"
 verify_png "$OUT_DIR/11e_mmol_int_high_dblup.png" "light_blue"
 
+echo "=== 6b. Scenarios: Dynamic Min Y-Axis (Auto-Scale Min) ==="
+NOW="$(date +%s)"
+HIST_DYN_IN_RANGE=$(encode_history_hex \
+  102 106 112 118 124 130 136 140 \
+  142 140 136 130 124 118 112 106 \
+  100 98 100 104 109 113 116 118)
+pebble send-app-message --emulator emery --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_WINDOW_MIN}=120 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11f_dyn_min_mgdl_both_in_range.png"
+verify_png "$OUT_DIR/11f_dyn_min_mgdl_both_in_range.png" "dyn_min_both_in_range"
+
+NOW="$(date +%s)"
+HIST_DYN_REC_43=$(encode_history_hex \
+  112 106 98 88 76 64 54 47 \
+  43 44 48 55 64 74 84 92 \
+  98 102 104 105 105 105 105 105)
+pebble send-app-message --emulator emery --int \
+  ${KEY_CGM_PLOT_MIN}=40 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=105 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_REC_43"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11g_dyn_min_mgdl_recovery_43_labeled.png"
+verify_png "$OUT_DIR/11g_dyn_min_mgdl_recovery_43_labeled.png" "dyn_min_recovery_43_labeled"
+
+NOW="$(date +%s)"
+HIST_DYN_DIP_73=$(encode_history_hex \
+  132 128 124 120 116 112 108 104 \
+  100 96 92 88 85 82 80 78 \
+  77 76 75 74 74 73 73 73)
+pebble send-app-message --emulator emery --int \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_DEXCOM_VALUE}=73 ${KEY_DEXCOM_TREND}=6 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_DIP_73"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11h_dyn_min_mgdl_mid_dip_73_max_off.png"
+verify_png "$OUT_DIR/11h_dyn_min_mgdl_mid_dip_73_max_off.png" "dyn_min_mid_dip_73"
+
+NOW="$(date +%s)"
+HIST_DYN_OFF_LOW_54=$(encode_history_hex \
+  124 120 116 112 108 104 100 96 \
+  92 88 84 80 76 72 69 66 \
+  63 61 59 58 57 56 55 54)
+pebble send-app-message --emulator emery --int \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=54 ${KEY_DEXCOM_TREND}=7 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_OFF_LOW_54"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11i_dyn_min_mgdl_off_chart_low_54_red.png"
+verify_png "$OUT_DIR/11i_dyn_min_mgdl_off_chart_low_54_red.png" "dyn_min_off_low_red"
+
+NOW="$(date +%s)"
+pebble send-app-message --emulator emery --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 ${KEY_CGM_TARGET_MIN}=72 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=117 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11j_dyn_min_mmol_both_in_range.png"
+verify_png "$OUT_DIR/11j_dyn_min_mmol_both_in_range.png" "dyn_min_both_in_range"
+
+NOW="$(date +%s)"
+HIST_DYN_MMOL_34=$(encode_history_hex \
+  112 108 104 99 94 89 84 80 \
+  76 72 69 66 64 62 61 61 \
+  62 62 63 63 63 63 63 63)
+pebble send-app-message --emulator emery --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=40 ${KEY_CGM_TARGET_MIN}=72 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=63 ${KEY_DEXCOM_TREND}=5 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_MMOL_34"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11k_dyn_min_mmol_dip_3_4.png"
+verify_png "$OUT_DIR/11k_dyn_min_mmol_dip_3_4.png" "light_no_red"
+
+NOW="$(date +%s)"
+HIST_DYN_MMOL_LOW_SENT=$(encode_history_hex \
+  118 112 106 100 94 88 82 76 \
+  70 66 62 58 55 52 49 47 \
+  45 43 42 41 40 39 39 39)
+pebble send-app-message --emulator emery --int \
+  ${KEY_CGM_GLUCOSE_UNIT}=1 \
+  ${KEY_CGM_PLOT_MIN}=54 ${KEY_CGM_TARGET_MIN}=72 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=252 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=39 ${KEY_DEXCOM_TREND}=7 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_MMOL_LOW_SENT"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/11l_dyn_min_mmol_low_sentinel_red.png"
+verify_png "$OUT_DIR/11l_dyn_min_mmol_low_sentinel_red.png" "dyn_min_off_low_red"
+
 echo "=== 7. Scenarios: Semantic error states (AUTH / NET / NONE / NO PLUGIN) ==="
 NOW="$(date +%s)"
 pebble send-app-message --emulator emery --int \
   ${KEY_THEME_MODE}=0 \
   ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
   ${KEY_CGM_PLOT_MIN}=60 \
   ${KEY_CGM_TARGET_MIN}=80 \
   ${KEY_CGM_TARGET_MAX}=180 \
@@ -755,8 +885,8 @@ def dark_x_centroid(path):
                 pr = a if (pa<=pb and pa<=pc) else (b if pb<=pc else c2)
                 row[i]=(row[i]+pr)&255
         prev = row
-        # Sample peak around bins 6..13 (y=145..154; green 180 line excluded by dark-pixel test)
-        if 145 <= y <= 154:
+        # Sample peak around bins 6..13 (y=141..152; green 180 line excluded by dark-pixel test)
+        if 141 <= y <= 152:
             for x in range(50, 130):
                 r, g, b = row[x*bpp], row[x*bpp+1], row[x*bpp+2]
                 if r <= 40 and g <= 40 and b <= 40:
@@ -902,11 +1032,38 @@ sleep 1
 pebble screenshot --emulator emery --no-open "$OUT_DIR/15e_qv_error_setup.png"
 verify_png "$OUT_DIR/15e_qv_error_setup.png" "qv_error_setup"
 
-# 15f: qv_off recovery -> full-screen Light 118 -> green stripe + battery restored
+# 15g: Dynamic Min ON in QV (both in-range, eff=[80,180])
 NOW="$(date +%s)"
 pebble send-app-message --emulator emery --int \
   ${KEY_THEME_MODE}=0 \
   ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=240 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=1 \
+  ${KEY_DEXCOM_VALUE}=118 ${KEY_DEXCOM_TREND}=4 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_IN_RANGE"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/15g_dyn_min_qv_both_in_range.png"
+verify_png "$OUT_DIR/15g_dyn_min_qv_both_in_range.png" "qv_light_no_red"
+
+# 15h: Dynamic Min ON, Max OFF in QV (60/80/180/340, dip ending 73 SingleDown -> eff=[70,340], share_min==true railroad case)
+NOW="$(date +%s)"
+pebble send-app-message --emulator emery --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_MIN}=60 ${KEY_CGM_TARGET_MIN}=80 ${KEY_CGM_TARGET_MAX}=180 ${KEY_CGM_PLOT_MAX}=340 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=1 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
+  ${KEY_DEXCOM_VALUE}=73 ${KEY_DEXCOM_TREND}=6 ${KEY_DEXCOM_TIMESTAMP}=$((NOW - 20)) ${KEY_DEXCOM_STATUS}=0 \
+  --bytes ${KEY_DEXCOM_HISTORY}="$HIST_DYN_DIP_73"
+sleep 1
+pebble screenshot --emulator emery --no-open "$OUT_DIR/15h_dyn_min_qv_dip_73_railroad_case.png"
+verify_png "$OUT_DIR/15h_dyn_min_qv_dip_73_railroad_case.png" "qv_light_no_red"
+
+# 15f: qv_off recovery -> full-screen Light 118 -> green stripe + battery restored (reset DYNAMIC_MIN=0, DYNAMIC_MAX=0)
+NOW="$(date +%s)"
+pebble send-app-message --emulator emery --int \
+  ${KEY_THEME_MODE}=0 \
+  ${KEY_CGM_GLUCOSE_UNIT}=0 \
+  ${KEY_CGM_PLOT_DYNAMIC_MIN}=0 ${KEY_CGM_PLOT_DYNAMIC_MAX}=0 \
   ${KEY_CGM_PLOT_MIN}=60 \
   ${KEY_CGM_TARGET_MIN}=80 \
   ${KEY_CGM_TARGET_MAX}=180 \

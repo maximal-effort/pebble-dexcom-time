@@ -14,7 +14,7 @@ A watchface for **Pebble Round 2 (`gabbro`)** and **Pebble Time 2 (`emery`)** sh
   - Orange: falling fast in-range
   - Red: very fast drop or low
   - Disappears when readings go stale or unavailable.
-- **Glucose Watermark & Graph:** Large reading (mg/dL or mmol/L, LOW/HIGH) and trend arrow behind a configurable time window. Configurable glucose unit, target range, and graph range, dynamic max Y-axis for easier reading, visual indicators for out-of-bounds glucose readings.
+- **Glucose Watermark & Graph:** Large reading (mg/dL or mmol/L, LOW/HIGH) and trend arrow behind a configurable time window. Configurable glucose unit, target range, and graph range, dynamic min/max Y-axis scaling for easier reading, visual indicators for out-of-bounds glucose readings.
 - **Freshness & Status:** Visual indicators and status for stale (>5m) or missing readings (e.g., bluetooth disconnected).
 - **Date, Weather & Battery:** Calendar with weekday/date, day/night weather icon with daily low/high in °F or °C, and compact battery gauge with charging indicator.
 - **Themes:** Light, Dark, or scheduled Auto dark hours.

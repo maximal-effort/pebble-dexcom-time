@@ -76,9 +76,9 @@ static void test_thresholds_validation_and_sanitize(void) {
 }
 
 static void test_map_y(void) {
-  const int y0 = CGM_PLOT_Y0;       /* 4 */
-  const int h = CGM_PLOT_H;         /* 73 -> bottom = 76, top = 4 */
-  const int y_bot = CGM_PLOT_Y_MAX; /* 76 */
+  const int y0 = CGM_PLOT_Y0;       /* 5 */
+  const int h = CGM_PLOT_H;         /* 60 -> bottom = 64, top = 5 */
+  const int y_bot = CGM_PLOT_Y_MAX; /* 64 */
 
   int y_min = cgm_map_y(60, 60, 240, y0, h);
   int y_max = cgm_map_y(240, 60, 240, y0, h);
@@ -99,8 +99,8 @@ static void test_map_y(void) {
   assert(cgm_map_y(220, 55, 220, y0, h) == y0);
   assert(cgm_map_y(300, 55, 220, y0, h) == y0);
 
-  /* Overflow-safe large int32 range */
-  assert(cgm_map_y(0, -1500000000, 1500000000, y0, h) == (y0 + h - 1 - (h - 1) / 2));
+  /* Overflow-safe large int32 range (round half up for midpoint) */
+  assert(cgm_map_y(0, -1500000000, 1500000000, y0, h) == (y0 + h - 1 - (h / 2)));
 }
 
 static void test_decode_shift_and_delta_history(void) {
@@ -812,6 +812,305 @@ static void test_dynamic_effective_plot_max(void) {
   assert(cgm_map_y(241, 60, 240, CGM_PLOT_Y0, CGM_PLOT_H) == CGM_PLOT_Y0);
 }
 
+static void test_dynamic_effective_plot_min(void) {
+  uint16_t hist[CGM_MAX_HISTORY_LEN];
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+
+  /* dynamic_min = false or plot_max <= plot_min returns plot_min */
+  assert(cgm_compute_effective_plot_min(NULL, 24, 40, 80, 240, false) == 40);
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 240, false) == 40);
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 40, true) == 40);
+  assert(cgm_compute_effective_plot_min(hist, 24, 80, 60, 70, true) == 80);
+
+  /* plot_min >= target_min returns plot_min */
+  assert(cgm_compute_effective_plot_min(hist, 24, 80, 80, 240, true) == 80);
+  assert(cgm_compute_effective_plot_min(hist, 24, 90, 80, 240, true) == 90);
+  assert(cgm_compute_effective_plot_min_unit(hist, 24, 80, 80, 252, true, CGM_UNIT_MMOL) == 80);
+  assert(cgm_compute_effective_plot_min_unit(hist, 24, 90, 80, 252, true, CGM_UNIT_MMOL) == 90);
+
+  /* NULL / empty / invalid-only / non-positive window returns baseline (target_min) */
+  assert(cgm_compute_effective_plot_min(NULL, 24, 40, 80, 240, true) == 80);
+  assert(cgm_compute_effective_plot_min(hist, 0, 40, 80, 240, true) == 80);
+  assert(cgm_compute_effective_plot_min(hist, -5, 40, 80, 240, true) == 80);
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 240, true) == 80);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 0;
+  hist[CGM_MAX_HISTORY_LEN - 2] = 1001;
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 240, true) == 80);
+
+  assert(cgm_compute_effective_plot_min_unit(NULL, 24, 54, 90, 252, true, CGM_UNIT_MMOL) == 90);
+  assert(cgm_compute_effective_plot_min_unit(hist, 0, 54, 90, 252, true, CGM_UNIT_MMOL) == 90);
+  assert(cgm_compute_effective_plot_min_unit(hist, -5, 54, 90, 252, true, CGM_UNIT_MMOL) == 90);
+  assert(cgm_compute_effective_plot_min_unit(hist, 24, 54, 90, 252, true, CGM_UNIT_MMOL) == 90);
+
+  /* Decoupled target_min >= plot_max + negative underflow safety */
+  hist[CGM_MAX_HISTORY_LEN - 1] = 85;
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 120, 100, true) == 80);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 120;
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 120, 100, true) == 90);
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 120, 48, true) == 40);
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 120, 50, true) == 40);
+
+  /* mmol/L decoupled target_min >= plot_max & tiny plot_max negative underflow guard */
+  hist[CGM_MAX_HISTORY_LEN - 1] = 120;
+  /* plot_max=100 -> 5.5 mmol/L; baseline = 4.5 mmol/L (81 mg/dL) */
+  assert(cgm_compute_effective_plot_min_unit(hist, 24, 40, 120, 100, true, CGM_UNIT_MMOL) == 81);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 75; /* 4.2 mmol/L -> floor 4.0 mmol/L (72 mg/dL) */
+  assert(cgm_compute_effective_plot_min_unit(hist, 24, 40, 120, 100, true, CGM_UNIT_MMOL) == 72);
+  assert(cgm_compute_effective_plot_min_unit(hist, 24, 40, 120, 10, true, CGM_UNIT_MMOL) == 40);
+
+  /* Exact 10 mg/dL floor steps */
+  const struct {
+    uint16_t trough;
+    int32_t expected;
+  } mgdl_cases[] = {
+    { 120, 80 },
+    { 80, 80 },
+    { 79, 70 },
+    { 70, 70 },
+    { 69, 60 },
+    { 61, 60 },
+    { 60, 60 },
+    { 59, 50 },
+    { 50, 50 },
+    { 49, 40 },
+    { 40, 40 },
+    { 39, 40 },
+  };
+  for (size_t i = 0; i < sizeof(mgdl_cases) / sizeof(mgdl_cases[0]); i++) {
+    for (int j = 0; j < CGM_MAX_HISTORY_LEN; j++) {
+      hist[j] = 130;
+    }
+    hist[CGM_MAX_HISTORY_LEN - 5] = mgdl_cases[i].trough;
+    assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 240, true) == mgdl_cases[i].expected);
+  }
+
+  /* Non-multiple-of-10 target_min & plot_min */
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+  hist[CGM_MAX_HISTORY_LEN - 1] = 88;
+  assert(cgm_compute_effective_plot_min(hist, 24, 45, 85, 240, true) == 85);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 82;
+  assert(cgm_compute_effective_plot_min(hist, 24, 45, 85, 240, true) == 80);
+  hist[CGM_MAX_HISTORY_LEN - 1] = 48;
+  assert(cgm_compute_effective_plot_min(hist, 24, 45, 85, 240, true) == 45);
+
+  /* Exact 1.0 mmol/L floor steps */
+  const struct {
+    uint16_t trough;
+    int32_t expected;
+  } mmol_cases[] = {
+    { 130, 90 },  /* 7.2 -> baseline 5.0 (90) */
+    { 90, 90 },   /* 5.0 -> 5.0 (90) */
+    { 89, 72 },   /* 4.9 -> 4.0 (72) */
+    { 72, 72 },   /* 4.0 -> 4.0 (72) */
+    { 71, 54 },   /* 3.9 -> 3.0 (54) */
+    { 54, 54 },   /* 3.0 -> 3.0 (54) */
+    { 53, 54 },   /* 2.9 -> clamped to plot_min 54 */
+    { 39, 54 },   /* LOW sentinel -> clamped to plot_min 54 */
+  };
+  for (size_t i = 0; i < sizeof(mmol_cases) / sizeof(mmol_cases[0]); i++) {
+    for (int j = 0; j < CGM_MAX_HISTORY_LEN; j++) {
+      hist[j] = 140;
+    }
+    hist[CGM_MAX_HISTORY_LEN - 4] = mmol_cases[i].trough;
+    assert(cgm_compute_effective_plot_min_unit(hist, 24, 54, 90, 252, true, CGM_UNIT_MMOL) == mmol_cases[i].expected);
+  }
+
+  /* Window edge cutoff (window_bins=24 -> start=48): 47 excluded, 48 included; >72 clamped */
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+  hist[47] = 52;
+  hist[CGM_MAX_HISTORY_LEN - 1] = 120;
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 240, true) == 80);
+  hist[48] = 52;
+  assert(cgm_compute_effective_plot_min(hist, 24, 40, 80, 240, true) == 50);
+
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+  hist[0] = 48;
+  hist[CGM_MAX_HISTORY_LEN - 1] = 120;
+  assert(cgm_compute_effective_plot_min(hist, 100, 40, 80, 240, true) == 40);
+
+  /* mmol/L window_bins < 6 clamps up to 6 */
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+  hist[CGM_MAX_HISTORY_LEN - 6] = 71; /* 3.9 mmol/L */
+  hist[CGM_MAX_HISTORY_LEN - 1] = 120;
+  assert(cgm_compute_effective_plot_min_unit(hist, 2, 54, 90, 252, true, CGM_UNIT_MMOL) == 54);
+
+  /* Aging a trough off the left edge via cgm_shift_history_display raises eff_plot_min back to target_min */
+  for (int i = 0; i < CGM_MAX_HISTORY_LEN; i++) {
+    hist[i] = CGM_MISSING_VALUE;
+  }
+  hist[48] = 52;
+  hist[71] = 120;
+  const int anchor = 1700000000;
+  uint16_t aged[CGM_MAX_HISTORY_LEN];
+  assert(cgm_shift_history_display(hist, anchor, anchor, anchor + 359, aged) == 0);
+  assert(cgm_compute_effective_plot_min(aged, 24, 40, 80, 240, true) == 50);
+  assert(cgm_shift_history_display(hist, anchor, anchor, anchor + 360, aged) == 1);
+  assert(aged[47] == 52);
+  assert(cgm_compute_effective_plot_min(aged, 24, 40, 80, 240, true) == 80);
+
+  /* LOW sentinel 39 is valid bin for scaling but stays off-chart red on configured plot_min */
+  assert(cgm_is_valid_bin(39) == true);
+  assert(cgm_is_off_chart(39, 40, 240, CGM_UNIT_MGDL) == true);
+  assert(cgm_is_off_chart(39, 40, 240, CGM_UNIT_MMOL) == true);
+  assert(cgm_is_off_chart(55, 40, 240, CGM_UNIT_MGDL) == false);
+
+  /* Joint dynamic_min + dynamic_max invariant sweep (eff_min < eff_max always) */
+  const CgmThresholds configs[] = {
+    { 40, 80, 180, 240 },
+    { 60, 80, 180, 240 },
+    { 40, 72, 180, 252 },
+    { 100, 70, 180, 150 }, /* decoupled */
+    { 200, 60, 120, 300 }, /* decoupled target below plot */
+    { 40, 150, 220, 120 }, /* decoupled target above plot */
+    { 60, 60, 180, 180 },
+    { 399, 40, 400, 400 },
+  };
+  const uint16_t levels[] = { 39, 40, 55, 72, 100, 140, 182, 220, 260, 400 };
+  const uint8_t units[] = { CGM_UNIT_MGDL, CGM_UNIT_MMOL };
+  for (size_t c = 0; c < sizeof(configs) / sizeof(configs[0]); c++) {
+    for (size_t u = 0; u < sizeof(units) / sizeof(units[0]); u++) {
+      for (size_t l = 0; l < sizeof(levels) / sizeof(levels[0]); l++) {
+        for (int j = 0; j < CGM_MAX_HISTORY_LEN; j++) {
+          hist[j] = levels[l];
+        }
+        int32_t eff_min = cgm_compute_effective_plot_min_unit(
+          hist, 24, configs[c].plot_min, configs[c].target_min, configs[c].plot_max, true, units[u]);
+        int32_t eff_max = cgm_compute_effective_plot_max_unit(
+          hist, 24, configs[c].plot_min, configs[c].target_max, configs[c].plot_max, true, units[u]);
+        assert(eff_min >= configs[c].plot_min);
+        assert(eff_max <= configs[c].plot_max);
+        assert(eff_min < eff_max);
+      }
+    }
+  }
+}
+
+static void assert_strict_y_alignment(const CgmYAxisLayout *yl, int asc16) {
+  int half_off = (asc16 - 2) / 2;
+  for (int i = 0; i < 4; i++) {
+    assert(yl->label_y[i] == yl->y_ideals[i] - half_off);
+    if (yl->label_show[i]) {
+      for (int j = i + 1; j < 4; j++) {
+        if (yl->label_show[j]) {
+          int sep = yl->label_y[i] - yl->label_y[j];
+          if (sep < 0) sep = -sep;
+          assert(sep >= asc16 + 2);
+        }
+      }
+    }
+  }
+}
+
+static void test_y_axis_strict_alignment_and_share_min(void) {
+  const int asc16 = 12;
+  CgmYAxisLayout yl;
+
+  /* 1) Zero-exceptions strict alignment (label_y == y_ideals - 5) across mg/dL & mmol/L, full & QV */
+  const int plot_heights[] = { 60, 59, 57, 47, 36 };
+  const uint8_t units[] = { CGM_UNIT_MGDL, CGM_UNIT_MMOL };
+  const struct {
+    int32_t pmin, tmin, tmax, pmax;
+  } sets[] = {
+    { 40, 80, 180, 240 },
+    { 40, 80, 180, 180 },
+    { 60, 80, 180, 240 },
+    { 60, 80, 180, 180 },
+    { 54, 72, 180, 252 },
+    { 60, 80, 182, 216 },
+    { 60, 80, 182, 234 },
+  };
+  for (size_t h = 0; h < sizeof(plot_heights) / sizeof(plot_heights[0]); h++) {
+    for (size_t u = 0; u < sizeof(units) / sizeof(units[0]); u++) {
+      for (size_t s = 0; s < sizeof(sets) / sizeof(sets[0]); s++) {
+        cgm_compute_y_axis_layout(&yl, sets[s].pmin, sets[s].tmin, sets[s].tmax, sets[s].pmax,
+                                  5, plot_heights[h], asc16, units[u]);
+        assert_strict_y_alignment(&yl, asc16);
+      }
+    }
+  }
+
+  /* 2) Greedy priority suppression: Scenario 24 (10.1 vs 12 suppressed; 10.1 vs 13 shown) */
+  cgm_compute_y_axis_layout(&yl, 60, 80, 182, 216, 5, 60, asc16, CGM_UNIT_MMOL);
+  assert_strict_y_alignment(&yl, asc16);
+  assert(strcmp(yl.labels[0], "12") == 0);
+  assert(strcmp(yl.labels[1], "10.1") == 0);
+  assert(yl.label_show[1] == true);
+  assert(yl.label_show[0] == false);
+
+  cgm_compute_y_axis_layout(&yl, 60, 80, 182, 234, 5, 60, asc16, CGM_UNIT_MMOL);
+  assert_strict_y_alignment(&yl, asc16);
+  assert(strcmp(yl.labels[0], "13") == 0);
+  assert(strcmp(yl.labels[1], "10.1") == 0);
+  assert(yl.label_show[1] == true);
+  assert(yl.label_show[0] == true);
+
+  /* 3) 40/80/180 (eff_max=180): all 3 shown; 60/80/180 (eff_max=180): 60 suppressed */
+  cgm_compute_y_axis_layout(&yl, 40, 80, 180, 180, 5, 60, asc16, CGM_UNIT_MGDL);
+  assert_strict_y_alignment(&yl, asc16);
+  assert(yl.share_max == true);
+  assert(yl.share_min == false);
+  assert(yl.label_show[0] == false);
+  assert(yl.label_show[1] == true && strcmp(yl.labels[1], "180") == 0);
+  assert(yl.label_show[2] == true && strcmp(yl.labels[2], "80") == 0);
+  assert(yl.label_show[3] == true && strcmp(yl.labels[3], "40") == 0);
+
+  cgm_compute_y_axis_layout(&yl, 60, 80, 180, 180, 5, 60, asc16, CGM_UNIT_MGDL);
+  assert_strict_y_alignment(&yl, asc16);
+  assert(yl.share_max == true);
+  assert(yl.share_min == false);
+  assert(yl.label_show[1] == true && strcmp(yl.labels[1], "180") == 0);
+  assert(yl.label_show[2] == true && strcmp(yl.labels[2], "80") == 0);
+  assert(yl.label_show[3] == false);
+
+  /* 4) Q2 corner case (CGM_SHARE_MIN_GAP_PX = 3): diff = 0,1,2 -> share_min; diff = 3,4 -> separate */
+  const struct {
+    int32_t tmin;
+    int expected_diff;
+    bool expected_share_min;
+  } q2_cases[] = {
+    { 60, 0, true },
+    { 63, 1, true },
+    { 66, 2, true },
+    { 69, 3, false },
+    { 72, 4, false },
+  };
+  for (size_t i = 0; i < sizeof(q2_cases) / sizeof(q2_cases[0]); i++) {
+    cgm_compute_y_axis_layout(&yl, 60, q2_cases[i].tmin, 180, 240, 5, 60, asc16, CGM_UNIT_MGDL);
+    assert_strict_y_alignment(&yl, asc16);
+    assert((yl.y_ideals[3] - yl.y_ideals[2]) == q2_cases[i].expected_diff);
+    assert(yl.share_min == q2_cases[i].expected_share_min);
+    assert(yl.y_grid_bot == (q2_cases[i].expected_share_min ? yl.y_ideals[2] : yl.y_ideals[3]));
+  }
+
+  /* 5) mmol/L equal-label dedup triggers share_min even when pixel gap >= CGM_SHARE_MIN_GAP_PX */
+  cgm_compute_y_axis_layout(&yl, 59, 60, 180, 240, 5, 500, asc16, CGM_UNIT_MMOL);
+  assert_strict_y_alignment(&yl, asc16);
+  assert(strcmp(yl.labels[3], "3.3") == 0 && strcmp(yl.labels[2], "3.3") == 0);
+  assert((yl.y_ideals[3] - yl.y_ideals[2]) >= CGM_SHARE_MIN_GAP_PX);
+  assert(yl.share_min == true);
+  assert(yl.y_grid_bot == yl.y_ideals[2]);
+
+  /* 6) Decoupled target_max shares bottom line cleanly when target_max == eff_plot_min */
+  cgm_compute_y_axis_layout(&yl, 100, 60, 100, 240, 5, 60, asc16, CGM_UNIT_MGDL);
+  assert_strict_y_alignment(&yl, asc16);
+  assert(yl.show_tgt_min == false);
+  assert(yl.show_tgt_max == true);
+  assert(yl.share_min == true);
+  assert(yl.y_grid_bot == yl.y_ideals[1]);
+  assert(yl.label_show[3] == false);
+  assert(yl.label_show[1] == true);
+}
+
 static void test_compute_next_anchor(void) {
   const int now = 1700000000;
   int anchor = 12345;
@@ -1007,17 +1306,33 @@ static void test_glucose_units(void) {
   assert(cgm_clinical_state_unit(65, 4, 72, 180, CGM_UNIT_MMOL) == CLINICAL_STRIPE_RED);
 }
 
+static void assert_qv_below_plot_xaxis(const CompactLayout *cl) {
+  assert(cl->plot_y0 == 5);
+  if (cl->plot_h >= 2) {
+    int y_plot_min = cl->plot_y0 + cl->plot_h - 1;
+    int ly3 = y_plot_min - CGM_Y_LABEL_HALF_OFFSET;
+    int xy = y_plot_min + 8;
+    assert(ly3 + 11 <= xy - 2);
+    assert(xy + 12 <= cl->dexcom_frame.size.h);
+  }
+}
+
 static void test_layout_and_quick_view(void) {
   /* Full-screen bounds and key invariants for both platforms */
   assert(GABBRO_DISPLAY_W == 260 && GABBRO_DISPLAY_H == 260);
+  assert(GABBRO_PLOT_Y0 == 5 && GABBRO_PLOT_H == 60);
   assert(GABBRO_DATE_X + GABBRO_DATE_W <= GABBRO_WEATHER_X);
   assert(GABBRO_STRIPE_TOP_Y + GABBRO_STRIPE_TOP_H <= GABBRO_TIME_Y);
   assert(GABBRO_TIME_Y + GABBRO_TIME_H <= GABBRO_STRIPE_BOT_Y);
   assert(GABBRO_STRIPE_BOT_Y + GABBRO_STRIPE_BOT_H <= GABBRO_DEXCOM_Y);
   assert(GABBRO_DEXCOM_Y + GABBRO_DEXCOM_H <= GABBRO_BATTERY_Y);
   assert(GABBRO_BATTERY_Y + GABBRO_BATTERY_H <= GABBRO_DISPLAY_H);
+  assert((GABBRO_PLOT_Y0 + GABBRO_PLOT_H - 1) - CGM_Y_LABEL_HALF_OFFSET + 11 <=
+         (GABBRO_PLOT_Y0 + GABBRO_PLOT_H - 1) + 8 - 2);
+  assert((GABBRO_PLOT_Y0 + GABBRO_PLOT_H - 1) + 8 + 12 <= GABBRO_DEXCOM_H);
 
   assert(EMERY_DISPLAY_W == 200 && EMERY_DISPLAY_H == 228);
+  assert(EMERY_PLOT_Y0 == 5 && EMERY_PLOT_H == 59);
   assert(EMERY_DATE_MON_Y == 27 && EMERY_WEATHER_RANGE_Y == 27);
   assert(EMERY_DATE_X + EMERY_DATE_W <= EMERY_WEATHER_X);
   assert(EMERY_STRIPE_TOP_Y + EMERY_STRIPE_TOP_H <= EMERY_TIME_Y);
@@ -1025,13 +1340,17 @@ static void test_layout_and_quick_view(void) {
   assert(EMERY_STRIPE_BOT_Y + EMERY_STRIPE_BOT_H <= EMERY_DEXCOM_Y);
   assert(EMERY_DEXCOM_Y + EMERY_DEXCOM_H <= EMERY_BATTERY_Y);
   assert(EMERY_BATTERY_Y + EMERY_BATTERY_H <= EMERY_DISPLAY_H);
+  assert((EMERY_PLOT_Y0 + EMERY_PLOT_H - 1) - CGM_Y_LABEL_HALF_OFFSET + 11 <=
+         (EMERY_PLOT_Y0 + EMERY_PLOT_H - 1) + 8 - 2);
+  assert((EMERY_PLOT_Y0 + EMERY_PLOT_H - 1) + 8 + 12 <= EMERY_DEXCOM_H);
 
   /* gabbro Quick View: animation ticks (215..259) cap dex_h to GABBRO_DEXCOM_H */
   CompactLayout g250 = layout_compute_compact_gabbro(250);
   assert(g250.dexcom_frame.origin.y == GABBRO_QV_DEXCOM_Y);
   assert(g250.dexcom_frame.size.h == GABBRO_DEXCOM_H);
-  assert(g250.plot_y0 == GABBRO_QV_PLOT_Y0);
+  assert(g250.plot_y0 == 5);
   assert(g250.plot_h == GABBRO_DEXCOM_H - GABBRO_QV_PLOT_BOTTOM_PAD);
+  assert_qv_below_plot_xaxis(&g250);
 
   /* gabbro Quick View: standard 161px */
   CompactLayout g161 = layout_compute_compact_gabbro(161);
@@ -1042,29 +1361,33 @@ static void test_layout_and_quick_view(void) {
   assert(g161.dexcom_frame.origin.y >= g161.bot_fade.origin.y + g161.bot_fade.size.h + 1);
   assert(g161.plot_x0_centered == 32 && g161.plot_w_centered == 196);
   assert(g161.plot_x0_outside == 36 && g161.plot_w_outside == 192);
-  assert(g161.plot_y0 == 6 && g161.plot_h == 68 && g161.plot_h >= 66);
+  assert(g161.plot_y0 == 5 && g161.plot_h == 57);
   assert(g161.dexcom_frame.origin.y + g161.dexcom_frame.size.h <= 161);
+  assert_qv_below_plot_xaxis(&g161);
 
   /* gabbro Quick View: 140px (just above 135px overshoot threshold) */
   CompactLayout g140 = layout_compute_compact_gabbro(140);
   assert(g140.top_fade.size.h == 12 && g140.bot_fade.size.h == 9);
   assert(g140.time_frame.origin.y == 28 && g140.time_frame.size.h == 41);
   assert(g140.dexcom_frame.origin.y == 79 && g140.dexcom_frame.size.h == 61);
-  assert(g140.plot_y0 == 6 && g140.plot_h == 47);
+  assert(g140.plot_y0 == 5 && g140.plot_h == 36);
   assert(g140.dexcom_frame.origin.y + g140.dexcom_frame.size.h <= 140);
+  assert_qv_below_plot_xaxis(&g140);
 
   /* gabbro Quick View: 120px overshoot */
   CompactLayout g120 = layout_compute_compact_gabbro(120);
   assert(g120.top_fade.size.h == 0 && g120.bot_fade.size.h == 0);
   assert(g120.time_frame.origin.y == 14 && g120.time_frame.size.h == 41);
   assert(g120.dexcom_frame.origin.y == 55 && g120.dexcom_frame.size.h == 65);
-  assert(g120.plot_y0 == 6 && g120.plot_h == 51);
+  assert(g120.plot_y0 == 5 && g120.plot_h == 40);
   assert(g120.dexcom_frame.origin.y + g120.dexcom_frame.size.h <= 120);
+  assert_qv_below_plot_xaxis(&g120);
 
-  /* gabbro Quick View: extreme < 112px clamps safely inside unobstructed_h */
+  /* gabbro Quick View: extreme < 112px preserves below-plot X-axis padding */
   CompactLayout g90 = layout_compute_compact_gabbro(90);
   assert(g90.dexcom_frame.origin.y == 55 && g90.dexcom_frame.size.h == 35);
-  assert(g90.plot_y0 + g90.plot_h <= g90.dexcom_frame.size.h);
+  assert(g90.plot_y0 == 5 && g90.plot_h == 10);
+  assert_qv_below_plot_xaxis(&g90);
 
   /* emery Quick View: standard 169px */
   CompactLayout e169 = layout_compute_compact_emery(169);
@@ -1074,14 +1397,19 @@ static void test_layout_and_quick_view(void) {
   assert(e169.dexcom_frame.origin.y == 81 && e169.dexcom_frame.size.h == 84);
   assert(e169.dexcom_frame.origin.y >= e169.bot_fade.origin.y + e169.bot_fade.size.h + 4);
   assert(e169.dexcom_frame.origin.y + e169.dexcom_frame.size.h <= 165);
-  assert(e169.plot_y0 == 6 && e169.plot_h == 70);
+  assert(e169.plot_y0 == 5 && e169.plot_h == 59);
   assert(e169.dexcom_frame.origin.y + e169.dexcom_frame.size.h <= 169);
+  assert_qv_below_plot_xaxis(&e169);
 
   /* emery Quick View: 164px & 165px use squeeze branch and stay inside unobstructed_h */
   CompactLayout e165 = layout_compute_compact_emery(165);
   assert(e165.dexcom_frame.origin.y + e165.dexcom_frame.size.h <= 165);
+  assert(e165.plot_y0 == 5 && e165.plot_h == 59);
+  assert_qv_below_plot_xaxis(&e165);
   CompactLayout e164 = layout_compute_compact_emery(164);
   assert(e164.dexcom_frame.origin.y + e164.dexcom_frame.size.h <= 164);
+  assert(e164.plot_y0 == 5 && e164.plot_h == 59);
+  assert_qv_below_plot_xaxis(&e164);
 
   /* emery Quick View: XL 158px */
   CompactLayout e158 = layout_compute_compact_emery(158);
@@ -1089,21 +1417,24 @@ static void test_layout_and_quick_view(void) {
   assert(e158.time_frame.origin.y == 16 && e158.time_frame.size.h == 42);
   assert(e158.bot_fade.origin.y == 58 && e158.bot_fade.size.h == 14);
   assert(e158.dexcom_frame.origin.y == 72 && e158.dexcom_frame.size.h == 84);
-  assert(e158.plot_y0 == 6 && e158.plot_h == 70);
+  assert(e158.plot_y0 == 5 && e158.plot_h == 59);
   assert(e158.dexcom_frame.origin.y + e158.dexcom_frame.size.h <= 158);
+  assert_qv_below_plot_xaxis(&e158);
 
   /* emery Quick View: 130px overshoot */
   CompactLayout e130 = layout_compute_compact_emery(130);
   assert(e130.top_fade.size.h == 0 && e130.bot_fade.size.h == 0);
   assert(e130.time_frame.origin.y == 0 && e130.time_frame.size.h == 42);
   assert(e130.dexcom_frame.origin.y == 42 && e130.dexcom_frame.size.h == 88);
-  assert(e130.plot_y0 == 4 && e130.plot_h == 74);
+  assert(e130.plot_y0 == 5 && e130.plot_h == 63);
   assert(e130.dexcom_frame.origin.y + e130.dexcom_frame.size.h <= 130);
+  assert_qv_below_plot_xaxis(&e130);
 
-  /* emery Quick View: extreme < 90px clamps safely inside unobstructed_h */
+  /* emery Quick View: extreme < 90px preserves below-plot X-axis padding */
   CompactLayout e70 = layout_compute_compact_emery(70);
   assert(e70.dexcom_frame.origin.y == 42 && e70.dexcom_frame.size.h == 28);
-  assert(e70.plot_y0 + e70.plot_h <= e70.dexcom_frame.size.h);
+  assert(e70.plot_y0 == 5 && e70.plot_h == 3);
+  assert_qv_below_plot_xaxis(&e70);
 }
 
 static void test_launch_refresh_mode(void) {
@@ -1201,6 +1532,8 @@ int main(void) {
   test_poll_scheduler();
   test_multi_point_delta_history();
   test_dynamic_effective_plot_max();
+  test_dynamic_effective_plot_min();
+  test_y_axis_strict_alignment_and_share_min();
   test_glucose_units();
   test_layout_and_quick_view();
   printf("All host C unit tests passed!\n");

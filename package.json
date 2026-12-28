@@ -76,7 +76,8 @@
       "THEME_DARK_START",
       "THEME_DARK_END",
       "CGM_PLOT_DYNAMIC_MAX",
-      "CGM_GLUCOSE_UNIT"
+      "CGM_GLUCOSE_UNIT",
+      "CGM_PLOT_DYNAMIC_MIN"
     ],
     "resources": {
       "media": [

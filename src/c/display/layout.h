@@ -61,8 +61,8 @@
 #define GABBRO_PLOT_W_CENTERED       184
 #define GABBRO_PLOT_X0_OUTSIDE       42
 #define GABBRO_PLOT_W_OUTSIDE        180
-#define GABBRO_PLOT_Y0               4
-#define GABBRO_PLOT_H                73
+#define GABBRO_PLOT_Y0               5
+#define GABBRO_PLOT_H                60
 #define GABBRO_Y_LABEL_MIN_X         0
 #define GABBRO_SAFE_WM_RIGHT_PAD     3
 #define GABBRO_HERO_LG_SCALE         100
@@ -85,9 +85,8 @@
 #define GABBRO_QV_BOT_FADE_H         9
 #define GABBRO_QV_DEXCOM_Y           79
 #define GABBRO_QV_MIN_DEXCOM_H       56
-#define GABBRO_QV_MIN_PLOT_H         42
-#define GABBRO_QV_PLOT_Y0            6
-#define GABBRO_QV_PLOT_BOTTOM_PAD    14
+#define GABBRO_QV_PLOT_Y0            5
+#define GABBRO_QV_PLOT_BOTTOM_PAD    25
 #define GABBRO_QV_PLOT_X0_CENTERED   32
 #define GABBRO_QV_PLOT_W_CENTERED    196
 #define GABBRO_QV_PLOT_X0_OUTSIDE    36
@@ -150,8 +149,8 @@
 #define EMERY_PLOT_W_CENTERED        174
 #define EMERY_PLOT_X0_OUTSIDE        26
 #define EMERY_PLOT_W_OUTSIDE         168
-#define EMERY_PLOT_Y0                6
-#define EMERY_PLOT_H                 70
+#define EMERY_PLOT_Y0                5
+#define EMERY_PLOT_H                 59
 #define EMERY_Y_LABEL_MIN_X          2
 #define EMERY_SAFE_WM_RIGHT_PAD      4
 #define EMERY_HERO_LG_SCALE          90
@@ -173,9 +172,8 @@
 #define EMERY_QV_NORMAL_DEXCOM_GAP   4
 #define EMERY_QV_MAX_FADE_H          17
 #define EMERY_QV_MIN_DEXCOM_H        48
-#define EMERY_QV_MIN_PLOT_H          36
-#define EMERY_QV_OVERSHOOT_PLOT_Y0   4
-#define EMERY_QV_OVERSHOOT_PLOT_PAD  14
+#define EMERY_QV_OVERSHOOT_PLOT_Y0   5
+#define EMERY_QV_OVERSHOOT_PLOT_PAD  25
 
 // Compile-time bounds containment and non-overlap invariants for BOTH platforms
 _Static_assert(GABBRO_DATE_X >= 0 && GABBRO_DATE_Y >= 0 &&
@@ -251,9 +249,7 @@ static inline CompactLayout layout_compute_compact_gabbro(int unobstructed_h) {
     int dex_h = unobstructed_h - GABBRO_QV_DEXCOM_Y;
     if (dex_h < GABBRO_QV_MIN_DEXCOM_H) dex_h = GABBRO_QV_MIN_DEXCOM_H;
     if (dex_h > GABBRO_DEXCOM_H) dex_h = GABBRO_DEXCOM_H;
-    int plot_h = dex_h - GABBRO_QV_PLOT_BOTTOM_PAD;
-    if (plot_h < GABBRO_QV_MIN_PLOT_H) plot_h = GABBRO_QV_MIN_PLOT_H;
-    if (out.plot_y0 + plot_h > dex_h) plot_h = (dex_h > out.plot_y0) ? (dex_h - out.plot_y0) : 0;
+    int plot_h = (dex_h >= GABBRO_QV_PLOT_BOTTOM_PAD + 2) ? (dex_h - GABBRO_QV_PLOT_BOTTOM_PAD) : 0;
     out.dexcom_frame = GRect(0, GABBRO_QV_DEXCOM_Y, GABBRO_DISPLAY_W, dex_h);
     out.plot_h = plot_h;
     return out;
@@ -263,9 +259,7 @@ static inline CompactLayout layout_compute_compact_gabbro(int unobstructed_h) {
   int time_y = GABBRO_QV_OVERSHOOT_TIME_Y;
   int dex_y = time_y + GABBRO_QV_TIME_H; // 55
   int dex_h = (unobstructed_h > dex_y) ? (unobstructed_h - dex_y) : 0;
-  int plot_h = dex_h - GABBRO_QV_PLOT_BOTTOM_PAD;
-  if (plot_h < GABBRO_QV_MIN_PLOT_H) plot_h = GABBRO_QV_MIN_PLOT_H;
-  if (out.plot_y0 + plot_h > dex_h) plot_h = (dex_h > out.plot_y0) ? (dex_h - out.plot_y0) : 0;
+  int plot_h = (dex_h >= GABBRO_QV_PLOT_BOTTOM_PAD + 2) ? (dex_h - GABBRO_QV_PLOT_BOTTOM_PAD) : 0;
 
   out.top_fade = GRect(0, time_y, GABBRO_DISPLAY_W, 0);
   out.time_frame = GRect(0, time_y, GABBRO_DISPLAY_W, GABBRO_QV_TIME_H);
@@ -323,9 +317,7 @@ static inline CompactLayout layout_compute_compact_emery(int unobstructed_h) {
     dex_h = EMERY_QV_MIN_DEXCOM_H;
   }
   out.plot_y0 = EMERY_QV_OVERSHOOT_PLOT_Y0;
-  int plot_h = dex_h - EMERY_QV_OVERSHOOT_PLOT_PAD;
-  if (plot_h < EMERY_QV_MIN_PLOT_H) plot_h = EMERY_QV_MIN_PLOT_H;
-  if (out.plot_y0 + plot_h > dex_h) plot_h = (dex_h > out.plot_y0) ? (dex_h - out.plot_y0) : 0;
+  int plot_h = (dex_h >= EMERY_QV_OVERSHOOT_PLOT_PAD + 2) ? (dex_h - EMERY_QV_OVERSHOOT_PLOT_PAD) : 0;
 
   out.top_fade = GRect(0, 0, EMERY_DISPLAY_W, 0);
   out.time_frame = GRect(0, 0, EMERY_DISPLAY_W, EMERY_TIME_H);

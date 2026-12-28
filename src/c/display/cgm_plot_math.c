@@ -1,6 +1,7 @@
 #include "cgm_plot_math.h"
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 bool cgm_is_valid_bin(uint16_t v) {
@@ -23,6 +24,104 @@ int32_t cgm_mmol10_to_mgdl(int32_t mmol10) {
 
 uint8_t cgm_sanitize_glucose_unit(int unit) {
   return (unit == (int)CGM_UNIT_MMOL) ? CGM_UNIT_MMOL : CGM_UNIT_MGDL;
+}
+
+int32_t cgm_compute_effective_plot_min_unit(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                            int window_bins,
+                                            int32_t plot_min,
+                                            int32_t target_min,
+                                            int32_t plot_max,
+                                            bool dynamic_min,
+                                            uint8_t unit) {
+  if (!dynamic_min || plot_max <= plot_min) {
+    return plot_min;
+  }
+
+  if (unit == CGM_UNIT_MMOL) {
+    int32_t baseline = (target_min < plot_max)
+      ? target_min
+      : cgm_mmol10_to_mgdl(cgm_mgdl_to_mmol10(plot_max) - 10);
+    if (baseline < plot_min) {
+      baseline = plot_min;
+    }
+    if (plot_min >= baseline) {
+      return plot_min;
+    }
+    if (!shifted_history || window_bins < 1) {
+      return baseline;
+    }
+    int wb = window_bins;
+    if (wb < 6) wb = 6;
+    if (wb > CGM_MAX_HISTORY_LEN) wb = CGM_MAX_HISTORY_LEN;
+    int start_idx = CGM_MAX_HISTORY_LEN - wb;
+    bool found = false;
+    int32_t trough = INT32_MAX;
+    for (int i = 0; i < wb; i++) {
+      uint16_t v = shifted_history[start_idx + i];
+      if (cgm_is_valid_bin(v) && (int32_t)v < trough) {
+        trough = (int32_t)v;
+        found = true;
+      }
+    }
+    if (!found) {
+      return baseline;
+    }
+    int32_t baseline_m10 = cgm_mgdl_to_mmol10(baseline);
+    int32_t plot_min_m10 = cgm_mgdl_to_mmol10(plot_min);
+    int32_t trough_m10 = cgm_mgdl_to_mmol10(trough);
+    if (trough >= baseline || trough_m10 >= baseline_m10) {
+      return baseline;
+    }
+    if (trough <= plot_min || trough_m10 <= plot_min_m10) {
+      return plot_min;
+    }
+    int32_t step_m10 = (trough_m10 / 10) * 10;
+    int32_t eff = cgm_mmol10_to_mgdl(step_m10);
+    if (eff < plot_min) eff = plot_min;
+    if (eff > baseline) eff = baseline;
+    return eff;
+  }
+
+  int32_t ceil_min = (target_min < plot_max)
+    ? target_min
+    : (((int64_t)plot_max - (int64_t)plot_min > 10) ? (plot_max - 10) : plot_min);
+  if (plot_min >= ceil_min) {
+    return plot_min;
+  }
+  if (!shifted_history || window_bins < 1) {
+    return ceil_min;
+  }
+  int wb = (window_bins > CGM_MAX_HISTORY_LEN) ? CGM_MAX_HISTORY_LEN : window_bins;
+  int start_idx = CGM_MAX_HISTORY_LEN - wb;
+  bool found = false;
+  int32_t min_val = INT32_MAX;
+  for (int i = 0; i < wb; i++) {
+    uint16_t v = shifted_history[start_idx + i];
+    if (cgm_is_valid_bin(v) && (int32_t)v < min_val) {
+      min_val = (int32_t)v;
+      found = true;
+    }
+  }
+  if (!found || min_val >= ceil_min) {
+    return ceil_min;
+  }
+  if (min_val <= plot_min) {
+    return plot_min;
+  }
+  int32_t rounded = (min_val / 10) * 10;
+  if (rounded < plot_min) rounded = plot_min;
+  if (rounded > ceil_min) rounded = ceil_min;
+  return rounded;
+}
+
+int32_t cgm_compute_effective_plot_min(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
+                                       int window_bins,
+                                       int32_t plot_min,
+                                       int32_t target_min,
+                                       int32_t plot_max,
+                                       bool dynamic_min) {
+  return cgm_compute_effective_plot_min_unit(shifted_history, window_bins, plot_min, target_min, plot_max, dynamic_min,
+                                             CGM_UNIT_MGDL);
 }
 
 int32_t cgm_compute_effective_plot_max_unit(const uint16_t shifted_history[CGM_MAX_HISTORY_LEN],
@@ -126,6 +225,89 @@ int32_t cgm_compute_effective_plot_max(const uint16_t shifted_history[CGM_MAX_HI
                                        bool dynamic_max) {
   return cgm_compute_effective_plot_max_unit(shifted_history, window_bins, plot_min, target_max, plot_max, dynamic_max,
                                              CGM_UNIT_MGDL);
+}
+
+void cgm_compute_y_axis_layout(CgmYAxisLayout *out,
+                               int32_t eff_plot_min,
+                               int32_t target_min,
+                               int32_t target_max,
+                               int32_t eff_plot_max,
+                               int plot_y0,
+                               int plot_h,
+                               int asc16,
+                               uint8_t unit) {
+  if (!out) {
+    return;
+  }
+  const int32_t vals[4] = {
+    eff_plot_max,
+    target_max,
+    target_min,
+    eff_plot_min
+  };
+  int half_off = (asc16 - 2) / 2;
+  for (int i = 0; i < 4; i++) {
+    out->y_ideals[i] = cgm_map_y((int)vals[i], eff_plot_min, eff_plot_max, plot_y0, plot_h);
+    out->label_y[i] = out->y_ideals[i] - half_off;
+    cgm_format_threshold_label(vals[i], unit, out->labels[i], sizeof(out->labels[i]));
+    out->label_show[i] = false;
+  }
+
+  int y_plot_max = out->y_ideals[0];
+  int y_tgt_max  = out->y_ideals[1];
+  int y_tgt_min  = out->y_ideals[2];
+  int y_plot_min = out->y_ideals[3];
+
+  bool show_tgt_max = (target_max >= eff_plot_min) && (target_max <= eff_plot_max);
+  bool show_tgt_min = (target_min >= eff_plot_min) && (target_min <= eff_plot_max);
+  out->show_tgt_max = show_tgt_max;
+  out->show_tgt_min = show_tgt_min;
+
+  bool share_max_tgt_max = show_tgt_max &&
+                           ((eff_plot_max == target_max) ||
+                            ((y_tgt_max - y_plot_max) < CGM_SHARE_MAX_GAP_PX) ||
+                            (strcmp(out->labels[0], out->labels[1]) == 0));
+  bool share_max_tgt_min = show_tgt_min &&
+                           ((eff_plot_max == target_min) ||
+                            ((y_tgt_min - y_plot_max) < CGM_SHARE_MAX_GAP_PX) ||
+                            (strcmp(out->labels[0], out->labels[2]) == 0));
+  out->share_max = share_max_tgt_max || share_max_tgt_min;
+  out->y_grid_top = share_max_tgt_max ? y_tgt_max : (share_max_tgt_min ? y_tgt_min : y_plot_max);
+
+  bool share_min_tgt_min = show_tgt_min &&
+                           ((eff_plot_min == target_min) ||
+                            ((y_plot_min - y_tgt_min) < CGM_SHARE_MIN_GAP_PX) ||
+                            (strcmp(out->labels[3], out->labels[2]) == 0));
+  bool share_min_tgt_max = show_tgt_max &&
+                           ((eff_plot_min == target_max) ||
+                            ((y_plot_min - y_tgt_max) < CGM_SHARE_MIN_GAP_PX) ||
+                            (strcmp(out->labels[3], out->labels[1]) == 0));
+  out->share_min = share_min_tgt_min || share_min_tgt_max;
+  out->y_grid_bot = share_min_tgt_min ? y_tgt_min : (share_min_tgt_max ? y_tgt_max : y_plot_min);
+
+  int min_sep = asc16 + 2;
+  bool dedup_tgt = show_tgt_max && show_tgt_min &&
+                   (strcmp(out->labels[1], out->labels[2]) == 0);
+  if (show_tgt_max) {
+    out->label_show[1] = true;
+  }
+  if (show_tgt_min && !dedup_tgt &&
+      (!out->label_show[1] || abs(out->label_y[2] - out->label_y[1]) >= min_sep)) {
+    out->label_show[2] = true;
+  }
+  if (!out->share_max) {
+    bool ok = true;
+    if (out->label_show[1] && abs(out->label_y[0] - out->label_y[1]) < min_sep) ok = false;
+    if (out->label_show[2] && abs(out->label_y[0] - out->label_y[2]) < min_sep) ok = false;
+    out->label_show[0] = ok;
+  }
+  if (!out->share_min) {
+    bool ok = true;
+    if (out->label_show[1] && abs(out->label_y[3] - out->label_y[1]) < min_sep) ok = false;
+    if (out->label_show[2] && abs(out->label_y[3] - out->label_y[2]) < min_sep) ok = false;
+    if (out->label_show[0] && abs(out->label_y[3] - out->label_y[0]) < min_sep) ok = false;
+    out->label_show[3] = ok;
+  }
 }
 
 bool cgm_is_off_chart(int val, int32_t plot_min, int32_t plot_max, uint8_t unit) {

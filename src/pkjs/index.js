@@ -33,6 +33,7 @@ var MIN_PLOT_WINDOW_MIN = 30;
 var MAX_PLOT_WINDOW_MIN = 360;
 var PLOT_WINDOW_STEP_MIN = 30;
 var DEFAULT_PLOT_DYNAMIC_MAX = false;
+var DEFAULT_PLOT_DYNAMIC_MIN = false;
 var DEFAULT_WEATHER_UNIT = 'auto';
 
 var THEME_MODE = {
@@ -83,6 +84,7 @@ var ALLOWED_SETTINGS_INPUT_KEYS = {
   plot_min: true, target_min: true, target_max: true, plot_max: true,
   CGM_PLOT_WINDOW_HR: true, CGM_PLOT_WINDOW_MIN: true,
   CGM_PLOT_DYNAMIC_MAX: true,
+  CGM_PLOT_DYNAMIC_MIN: true,
   CGM_GLUCOSE_UNIT: true,
   THEME_MODE: true, THEME_DARK_START: true, THEME_DARK_END: true,
   mode: true, dark_start: true, dark_end: true,
@@ -129,7 +131,7 @@ var DEXCOM_DATA_KEYS = ['DEXCOM_VALUE', 'DEXCOM_TREND', 'DEXCOM_TIMESTAMP', 'DEX
 var WEATHER_DATA_KEYS = ['WEATHER_TEMP', 'WEATHER_ICON', 'WEATHER_IS_DAY', 'WEATHER_MAX_TEMP', 'WEATHER_MIN_TEMP', 'WEATHER_STATUS'];
 var SETTINGS_DATA_KEYS = [
   'CGM_PLOT_MIN', 'CGM_TARGET_MIN', 'CGM_TARGET_MAX', 'CGM_PLOT_MAX',
-  'CGM_PLOT_WINDOW_MIN', 'CGM_PLOT_DYNAMIC_MAX', 'CGM_GLUCOSE_UNIT',
+  'CGM_PLOT_WINDOW_MIN', 'CGM_PLOT_DYNAMIC_MAX', 'CGM_PLOT_DYNAMIC_MIN', 'CGM_GLUCOSE_UNIT',
   'THEME_MODE', 'THEME_DARK_START', 'THEME_DARK_END'
 ];
 
@@ -413,6 +415,14 @@ function loadStoredPlotDynamicMax(storage) {
   return coerceStrictBool(raw, DEFAULT_PLOT_DYNAMIC_MAX);
 }
 
+function loadStoredPlotDynamicMin(storage) {
+  var raw = lsGet(storage, 'CGM_PLOT_DYNAMIC_MIN');
+  if (raw === null || raw === undefined || raw === '') {
+    return DEFAULT_PLOT_DYNAMIC_MIN;
+  }
+  return coerceStrictBool(raw, DEFAULT_PLOT_DYNAMIC_MIN);
+}
+
 function loadStoredPlotWindowMin(storage) {
   var rawMin = lsGet(storage, 'CGM_PLOT_WINDOW_MIN');
   if (rawMin !== null && rawMin !== undefined && rawMin !== '') {
@@ -492,20 +502,23 @@ function thresholdsToAppMessage(thresholds) {
   };
 }
 
-function settingsSignature(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit) {
+function settingsSignature(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit, dynamicMin) {
   var dyn = (dynamicMax !== undefined) ? Boolean(dynamicMax) : DEFAULT_PLOT_DYNAMIC_MAX;
+  var dynMin = (dynamicMin !== undefined) ? Boolean(dynamicMin) : DEFAULT_PLOT_DYNAMIC_MIN;
   var gUnit = settingsLogic.normalizeGlucoseUnit(glucoseUnit);
   return thresholdsSignature(thresholds) + '|' + String(windowMin) + '|' +
     String(themeConfig.mode) + ',' + String(themeConfig.dark_start) + ',' + String(themeConfig.dark_end) +
-    '|' + (dyn ? '1' : '0') + '|' + String(glucoseUnitToWire(gUnit));
+    '|' + (dyn ? '1' : '0') + '|' + String(glucoseUnitToWire(gUnit)) + '|' + (dynMin ? '1' : '0');
 }
 
-function settingsToAppMessage(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit) {
+function settingsToAppMessage(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit, dynamicMin) {
   var dyn = (dynamicMax !== undefined) ? Boolean(dynamicMax) : DEFAULT_PLOT_DYNAMIC_MAX;
+  var dynMin = (dynamicMin !== undefined) ? Boolean(dynamicMin) : DEFAULT_PLOT_DYNAMIC_MIN;
   var gUnit = settingsLogic.normalizeGlucoseUnit(glucoseUnit);
   var msg = thresholdsToAppMessage(thresholds);
   msg.CGM_PLOT_WINDOW_MIN = windowMin;
   msg.CGM_PLOT_DYNAMIC_MAX = dyn ? 1 : 0;
+  msg.CGM_PLOT_DYNAMIC_MIN = dynMin ? 1 : 0;
   msg.CGM_GLUCOSE_UNIT = glucoseUnitToWire(gUnit);
   msg.THEME_MODE = themeConfig.mode;
   msg.THEME_DARK_START = themeConfig.dark_start;
@@ -934,6 +947,12 @@ function processClaySettings(rawSettings, storage) {
     nextDynamicMax = coerceStrictBool(dict.CGM_PLOT_DYNAMIC_MAX, prevDynamicMax);
   }
 
+  var prevDynamicMin = loadStoredPlotDynamicMin(storage);
+  var nextDynamicMin = prevDynamicMin;
+  if (Object.prototype.hasOwnProperty.call(dict, 'CGM_PLOT_DYNAMIC_MIN')) {
+    nextDynamicMin = coerceStrictBool(dict.CGM_PLOT_DYNAMIC_MIN, prevDynamicMin);
+  }
+
   var prevThemeConfig = loadStoredThemeConfig(storage);
   var nextThemeConfig = validateAndNormalizeThemeConfig(dict, prevThemeConfig);
 
@@ -953,6 +972,7 @@ function processClaySettings(rawSettings, storage) {
   lsSet(storage, 'CGM_PLOT_WINDOW_MIN', String(nextWindowMin));
   lsSet(storage, 'CGM_PLOT_WINDOW_HR', String(nextWindowMin / 60));
   lsSet(storage, 'CGM_PLOT_DYNAMIC_MAX', nextDynamicMax ? '1' : '0');
+  lsSet(storage, 'CGM_PLOT_DYNAMIC_MIN', nextDynamicMin ? '1' : '0');
   lsSet(storage, 'THEME_MODE', String(nextThemeConfig.mode));
   lsSet(storage, 'THEME_DARK_START', String(nextThemeConfig.dark_start));
   lsSet(storage, 'THEME_DARK_END', String(nextThemeConfig.dark_end));
@@ -969,8 +989,9 @@ function processClaySettings(rawSettings, storage) {
     plotWindowMin: nextWindowMin,
     plotWindowChanged: windowChanged,
     plotDynamicMax: nextDynamicMax,
+    plotDynamicMin: nextDynamicMin,
     themeConfig: nextThemeConfig,
-    appMessage: settingsToAppMessage(validatedThresholds, nextWindowMin, nextThemeConfig, nextDynamicMax, nextGlucoseUnit)
+    appMessage: settingsToAppMessage(validatedThresholds, nextWindowMin, nextThemeConfig, nextDynamicMax, nextGlucoseUnit, nextDynamicMin)
   };
 }
 
@@ -1175,9 +1196,10 @@ if (typeof Pebble !== 'undefined') {
     var windowMin = loadStoredPlotWindowMin(localStorage);
     var themeConfig = loadStoredThemeConfig(localStorage);
     var dynamicMax = loadStoredPlotDynamicMax(localStorage);
+    var dynamicMin = loadStoredPlotDynamicMin(localStorage);
     var glucoseUnit = loadStoredGlucoseUnit(localStorage);
-    var sig = settingsSignature(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit);
-    var defaultSig = settingsSignature(DEFAULT_THRESHOLDS, DEFAULT_PLOT_WINDOW_MIN, DEFAULT_THEME_CONFIG, DEFAULT_PLOT_DYNAMIC_MAX, DEFAULT_GLUCOSE_UNIT);
+    var sig = settingsSignature(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit, dynamicMin);
+    var defaultSig = settingsSignature(DEFAULT_THRESHOLDS, DEFAULT_PLOT_WINDOW_MIN, DEFAULT_THEME_CONFIG, DEFAULT_PLOT_DYNAMIC_MAX, DEFAULT_GLUCOSE_UNIT, DEFAULT_PLOT_DYNAMIC_MIN);
     var syncedSig = lsGet(localStorage, SETTINGS_SYNC_KEY);
     var syncedParts = (typeof syncedSig === 'string' && syncedSig.length > 0) ? syncedSig.split('|') : null;
     var syncedWindowStr = (syncedParts && syncedParts.length >= 2 && syncedParts[1]) ? syncedParts[1] : null;
@@ -1198,9 +1220,9 @@ if (typeof Pebble !== 'undefined') {
     var heldWindowMin = syncedWindowStr !== null
       ? normalizePlotWindowMinutes(syncedWindowStr, DEFAULT_PLOT_WINDOW_MIN)
       : DEFAULT_PLOT_WINDOW_MIN;
-    var heldSig = settingsSignature(thresholds, heldWindowMin, themeConfig, dynamicMax, glucoseUnit);
+    var heldSig = settingsSignature(thresholds, heldWindowMin, themeConfig, dynamicMax, glucoseUnit, dynamicMin);
     return {
-      extra: settingsToAppMessage(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit),
+      extra: settingsToAppMessage(thresholds, windowMin, themeConfig, dynamicMax, glucoseUnit, dynamicMin),
       onAck: function (meta) {
         if (meta && meta.settingsStripped) {
           return;
@@ -1633,6 +1655,7 @@ if (typeof Pebble !== 'undefined') {
     var windowMin = loadStoredPlotWindowMin(localStorage);
     var themeConfig = loadStoredThemeConfig(localStorage);
     var dynamicMax = loadStoredPlotDynamicMax(localStorage);
+    var dynamicMin = loadStoredPlotDynamicMin(localStorage);
 
     return {
       weatherUnit: weatherUnit,
@@ -1644,6 +1667,7 @@ if (typeof Pebble !== 'undefined') {
       plotMax: thresholds.plot_max,
       plotWindowHr: windowMin / 60,
       plotDynamicMax: dynamicMax,
+      plotDynamicMin: dynamicMin,
       themeMode: themeConfig.mode,
       themeDarkStart: themeConfig.dark_start,
       themeDarkEnd: themeConfig.dark_end
@@ -2092,7 +2116,7 @@ if (typeof Pebble !== 'undefined') {
         weatherAdapter.clearPermissionDenied();
       }
       var pendingSync = buildPendingSettingsSync(false);
-      var savedSig = settingsSignature(result.thresholds, result.plotWindowMin, result.themeConfig, result.plotDynamicMax, result.glucoseUnit);
+      var savedSig = settingsSignature(result.thresholds, result.plotWindowMin, result.themeConfig, result.plotDynamicMax, result.glucoseUnit, result.plotDynamicMin);
 
       var extraDict = mergeDicts({}, result.appMessage);
       var doDexcom = false;
@@ -2558,6 +2582,7 @@ if (typeof module !== 'undefined' && module.exports) {
     THRESHOLDS_CUSTOMIZED_KEY: THRESHOLDS_CUSTOMIZED_KEY,
     DEFAULT_PLOT_WINDOW_MIN: DEFAULT_PLOT_WINDOW_MIN,
     DEFAULT_PLOT_DYNAMIC_MAX: DEFAULT_PLOT_DYNAMIC_MAX,
+    DEFAULT_PLOT_DYNAMIC_MIN: DEFAULT_PLOT_DYNAMIC_MIN,
     DEFAULT_THEME_CONFIG: DEFAULT_THEME_CONFIG,
     DEFAULT_WEATHER_UNIT: DEFAULT_WEATHER_UNIT,
     CGM_FRESH_HOLD_SEC: CGM_FRESH_HOLD_SEC,
@@ -2583,6 +2608,7 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizePlotWindowMinutes: normalizePlotWindowMinutes,
     loadStoredPlotWindowMin: loadStoredPlotWindowMin,
     loadStoredPlotDynamicMax: loadStoredPlotDynamicMax,
+    loadStoredPlotDynamicMin: loadStoredPlotDynamicMin,
     validateAndNormalizeThemeConfig: validateAndNormalizeThemeConfig,
     loadStoredThemeConfig: loadStoredThemeConfig,
     isValidThresholds: isValidThresholds,
